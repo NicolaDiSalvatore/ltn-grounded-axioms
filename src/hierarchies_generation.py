@@ -1,79 +1,67 @@
+import logging
 import sqlite3
 import pandas as pd
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+project_root = Path(__file__).resolve().parent.parent
+data_dir = project_root / "data"
 
 
-semantic_relationships = ['/r/Antonym', '/r/DefinedAs', '/r/DistinctFrom',
-    '/r/EtymologicallyDerivedFrom', '/r/EtymologicallyRelatedTo', '/r/FormOf',
-    '/r/HasProperty', '/r/MannerOf', '/r/NotHasProperty',
-    '/r/RelatedTo', '/r/SimilarTo', '/r/SymbolOf', '/r/Synonym'
-]
-spatial_relationships = ['/r/AtLocation', '/r/LocatedNear']
-ontological_relationships = ['/r/DerivedFrom', '/r/InstanceOf', '/r/IsA', '/r/HasA', '/r/PartOf']
-
-
-def find_hierarchical_concepts_batch(df, concept_column = 'concept', hypernyms_column = 'Hypernyms', hyponyms_column = 'Hyponyms', db_path="assertions.db"):
-    """
-     Finds hypernyms and hyponyms for each concept in a given DataFrame using ConceptNet stored in an SQLite database.
-
-    :param df (pd.DataFrame): DataFrame containing concepts.
-    :param concept_column (str): Column name containing concepts.
-    :param hypernyms_column (str): Column name to store hypernyms.
-    :param hyponyms_column (str): Column name to store hyponyms.
-    :param db_path (str): Path to the SQLite database file.
-    :return pd.DataFrame: DataFrame with additional columns for hypernyms and hyponyms.
-    """
+def find_hierarchical_concepts_batch(df, concept_column='concept', hypernyms_column='Hypernyms', hyponyms_column='Hyponyms', db_path=data_dir / "assertions.db", max_depth=None):
     conn = sqlite3.connect(db_path)
 
     def get_hierarchies_iterative(concept, relation_type, cache):
-        if concept in cache:
-            return cache[concept]
+        cache_key = (concept, max_depth)
+        if cache_key in cache:
+            return cache[cache_key]
 
         hierarchies = set()
-        stack = [concept]
+        stack = [(concept, 0)]
 
         while stack:
-            current_concept = stack.pop()
+            current_concept, depth = stack.pop()
 
-            query = f"""
-            SELECT end FROM conceptnet WHERE start = ? AND relation = '{relation_type}' AND end LIKE '/c/en/%'
+            if max_depth is not None and depth >= max_depth:
+                continue
+
+            query = """
+            SELECT end FROM conceptnet WHERE start = ? AND relation = ? AND end LIKE '/c/en/%'
             """
-            results = conn.execute(query, (current_concept,)).fetchall()
+            results = conn.execute(query, (current_concept, relation_type)).fetchall()
 
             for row in results:
                 end_concept = row[0]
                 if end_concept not in hierarchies:
                     hierarchies.add(end_concept)
-                    stack.append(end_concept)
+                    stack.append((end_concept, depth + 1))
 
-        cache[concept] = list(hierarchies)
-        return cache[concept]
+        cache[cache_key] = list(hierarchies)
+        return cache[cache_key]
 
     def get_filtered_hierarchies(concept):
-        is_a_hierarchies = get_hierarchies_iterative(concept, '/r/IsA', cache={})
-        hypernyms = is_a_hierarchies
+        concept_name = concept.split('/')[-1]
+        if concept_name.isdigit():
+            return [], []
+
+        hypernyms = get_hierarchies_iterative(concept, '/r/IsA', cache=cache)
         hyponyms = []
 
         query = """
-        SELECT start FROM conceptnet WHERE end = ? AND relation = '/r/IsA' AND end LIKE '/c/en/%'
+        SELECT start FROM conceptnet WHERE end = ? AND relation = '/r/IsA' AND start LIKE '/c/en/%'
         """
         results = conn.execute(query, (concept,)).fetchall()
-        hyponyms = [row[0] for row in results]  # Hyponyms are concepts that point to this concept as a hypernym
+        hyponyms = [row[0] for row in results]
 
         return hypernyms, hyponyms
 
     cache = {}
 
-    df[[hypernyms_column, hyponyms_column]] = df[concept_column].apply(
-        lambda concept: pd.Series(get_filtered_hierarchies(concept))
-    )
+    hierarchies = df[concept_column].apply(get_filtered_hierarchies)
+    df[hypernyms_column] = hierarchies.apply(lambda x: x[0])
+    df[hyponyms_column] = hierarchies.apply(lambda x: x[1])
 
     conn.close()
 
     return df
-
-
-
-
-
-
-print("Finisched")

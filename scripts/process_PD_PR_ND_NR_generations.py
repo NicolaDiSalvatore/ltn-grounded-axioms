@@ -1,195 +1,311 @@
-"""
-This script generates domain and range FOL axioms for aligned Visual Genome data.
+"""Generates domain/range FOL axioms for aligned Visual Genome predicates.
 
-It is part of a broader pipeline to infer ontological structure and relational semantics for 
-Visual Genome predicates.
-
-Step-by-step functionality:
-
-1. Import libraries and utilities.
-2. Load Visual Genome data.
-3. Merges `subject_synsets` and `object_synsets` in relationships with their corresponding 
-    aligned concepts (objects and attributes).
-3. Generate Positive Domain and Range lists for each predicate.
-4. Attach Hypernyms to Domain and Range.
-5. Generate 'CapableOf'-based Domain lists.
-6. Filters hypernym-based domain/range lists.
+Pipeline steps:
+  1. Load data
+  2. Merge subject/object synsets with aligned concepts
+  3. Positive Domain & Range (via VG relationships)
+  4. Hypernym expansion (via ConceptNet hierarchies)
+  5. Thresholds and admissible-hypernym filtering
+  6. Positive domain via CapableOf
+  7. Negative Domain & Range (via NotCapableOf)
+  8. Save outputs
 """
 
-import json
-import os
-import sqlite3
-import multiprocessing as mp
-from functools import lru_cache
+import logging
+from pathlib import Path
+
 import joblib
-import ast
-import numpy as np
-from nltk.corpus import wordnet as wn
-import requests
 import pandas as pd
-import re
-from SPARQLWrapper import SPARQLWrapper, JSON
-import diskcache as dc
-import hashlib
-import torch
-from transformers import BertTokenizer, BertModel
-from scipy.spatial.distance import cosine
-import pickle
-import time
-import nltk
-from sklearn.metrics.pairwise import cosine_similarity
-from kneed import KneeLocator
-from collections import Counter
-from src.PD_PR_ND_NR_generations import load_numberbatch, add_hypernyms_to_domain_and_range, apply_thresholds, filter_hypernyms_list
 
-
-aligned_unique_objects = joblib.load('aligned_unique_objects3.joblib')
-aligned_unique_predicates = joblib.load('aligned_unique_predicates3.joblib')
-aligned_vg_relationships = joblib.load('aligned_relationships2.joblib')
-aligned_unique_attributes = joblib.load('aligned_unique_attributes3.joblib')
-aligned_unique_objects_and_attributes = joblib.load('aligned_unique_objects_and_attributes3.joblib')
-general_objects_and_attributes = joblib.load('50_general_objects_and_attributes.joblib')
-general_predicates = joblib.load('30_general_predicates.joblib')
-objects_and_attributes_hierarchies = joblib.load('objects_and_attributes_hierarchies3.joblib')
-hypernyms_count = joblib.load('hypernyms_count.joblib')
-general_hypernyms_count = joblib.load('general_hypernyms_count.joblib')
-semantic_relations_general_predicates = joblib.load('semantic_relations_general_predicates.joblib')
-semantic_relations_general_objects_and_attributes = joblib.load(
-    'semantic_relations_general_objects_and_attributes.joblib')
-semantic_and_functional_relations_general_predicates = joblib.load(
-    'semantic_and_functional_relations_general_predicates3.joblib')
-semantic_and_functional_relations_general_predicates_with_hierarchies = joblib.load(
-    'semantic_and_functional_relations_general_predicates_with_hierarchies.joblib')
-range_and_domain_classes_for_general_predicates = joblib.load('range_and_domain_classes_for_general_predicates.joblib')
-
-file_path = 'numberbatch.joblib'
-embedding_dict = load_numberbatch(file_path)
-
-
-## In the following code add synsets of objects and subjects to the Visual Genome relationships dataframe
-objects_to_join = aligned_unique_objects[['synsets', 'concept']]
-attributes_to_join = aligned_unique_objects[['synsets', 'concept']]
-objects_to_join['synsets'] = objects_to_join['synsets'].apply(tuple)
-attributes_to_join['synsets'] = attributes_to_join['synsets'].apply(tuple)
-objects_and_attributes_to_join = pd.concat([objects_to_join, attributes_to_join], ignore_index=True)
-objects_and_attributes_to_join = objects_and_attributes_to_join.drop_duplicates()
-objects_and_attributes_to_join = objects_and_attributes_to_join.reset_index(drop=True)
-
-
-aligned_vg_relationships['subject_synsets'] = aligned_vg_relationships['subject_synsets'].apply(tuple)
-aligned_vg_relationships['object_synsets'] = aligned_vg_relationships['object_synsets'].apply(tuple)
-objects_and_attributes_to_join.rename(columns={'concept': 'subject_concept'}, inplace=True)
-aligned_vg_relationships = aligned_vg_relationships.merge(
-    objects_and_attributes_to_join,
-    left_on='subject_synsets',
-    right_on='synsets',
-    how='left'
+from src.PD_PR_ND_NR_generations import (
+    load_numberbatch,
+    add_hypernyms_to_domain_and_range,
+    apply_thresholds,
+    filter_hypernyms_list,
 )
 
-objects_and_attributes_to_join.rename(columns={'subject_concept': 'object_concept'}, inplace=True)
-aligned_vg_relationships = aligned_vg_relationships.merge(
-    objects_and_attributes_to_join,
-    left_on='object_synsets',
-    right_on='synsets',
-    how='left'
-)
+logger = logging.getLogger(__name__)
 
 
-# Generation of positive domain, positive range, positive domain with hypernyms (where the hypernyms of each element in the positive domain are added), positive range with hypernyms (where the hypernyms of each element in the positive range are added), positive domain with filtered hypernyms (where the elements in the positive domain with hypernyms are filtered to contain only the general objects and attributes), positive range with filtered hypernyms (where the elements in the positive range with hypernyms are filtered to contain only the general objects and attributes), positive domain using 'capable of' (positive domain obtained from the 'CapableOf' Conceptnet relationship)
-range_and_domain_classes_for_general_predicates = aligned_unique_predicates.copy()
-
-range_and_domain_classes_for_general_predicates['positive_domain'] = [[] for _ in range(
-    len(range_and_domain_classes_for_general_predicates))]
-
-for index, row in range_and_domain_classes_for_general_predicates.iterrows():
-    union_set = set([row['concept']])
-
-    subject_concepts = aligned_vg_relationships.loc[
-        aligned_vg_relationships['concept'].isin(union_set),
-        'subject_concept'
-    ].tolist()
-
-    range_and_domain_classes_for_general_predicates.at[index, 'positive_domain'] = subject_concepts
-
-range_and_domain_classes_for_general_predicates['positive_range'] = [[] for _ in range(
-    len(range_and_domain_classes_for_general_predicates))]
-
-for index, row in range_and_domain_classes_for_general_predicates.iterrows():
-    union_set = set([row['concept']])
-
-    object_concepts = aligned_vg_relationships.loc[
-        aligned_vg_relationships['concept'].isin(union_set),
-        'object_concept'
-    ].tolist()
-
-    range_and_domain_classes_for_general_predicates.at[index, 'positive_range'] = object_concepts
-
-concept_to_hypernyms = dict(
-    zip(objects_and_attributes_hierarchies['concept'], objects_and_attributes_hierarchies['Hypernyms']))
-
-range_and_domain_classes_for_general_predicates = add_hypernyms_to_domain_and_range(
-    range_and_domain_classes_for_general_predicates)
+# ── helpers ──────────────────────────────────────────────────────────────────
 
 
-
-general_hypernyms_for_positive_domain = general_hypernyms_count['Hypernyms'].copy()
-general_hypernyms_for_positive_range = general_hypernyms_count['Hypernyms'].copy()
-general_hypernyms_for_negative_domain = general_hypernyms_count['Hypernyms'].copy()
-general_hypernyms_for_negative_range = general_hypernyms_count['Hypernyms'].copy()
-
-
-general_hypernyms_list_for_positive_domain = list(general_hypernyms_for_positive_domain)
-general_hypernyms_list_for_positive_range = list(general_hypernyms_for_positive_range)
-general_hypernyms_list_for_negative_domain = list(general_hypernyms_for_negative_domain)
-general_hypernyms_list_for_negative_range = list(general_hypernyms_for_negative_range)
+def build_oa_to_join(aligned_unique_objects):
+    """Build a deduplicated DataFrame mapping synsets (as tuples) → concept."""
+    oa = aligned_unique_objects[["synsets", "concept"]].copy()
+    oa = oa.dropna(subset=["synsets"])
+    oa["synsets"] = oa["synsets"].apply(tuple)
+    oa = oa.drop_duplicates().reset_index(drop=True)
+    return oa
 
 
-range_and_domain_classes_for_general_predicates['positive_domain_with_hypernyms'] = \
-range_and_domain_classes_for_general_predicates['positive_domain_with_hypernyms'].apply(apply_thresholds)
-range_and_domain_classes_for_general_predicates['positive_range_with_hypernyms'] = \
-range_and_domain_classes_for_general_predicates['positive_range_with_hypernyms'].apply(apply_thresholds)
+def merge_subject_object_concepts(relationships, oa_to_join):
+    """Left-join subject_synsets → subject_concept and object_synsets → object_concept."""
+    relationships = relationships.dropna(subset=["subject_synsets", "object_synsets"])
+    relationships["subject_synsets"] = relationships["subject_synsets"].apply(tuple)
+    relationships["object_synsets"] = relationships["object_synsets"].apply(tuple)
+
+    oa_for_subject = oa_to_join.rename(columns={"concept": "subject_concept"})
+    relationships = relationships.merge(
+        oa_for_subject,
+        left_on="subject_synsets",
+        right_on="synsets",
+        how="left",
+    )
+
+    oa_for_object = oa_to_join.rename(columns={"concept": "object_concept"})
+    relationships = relationships.merge(
+        oa_for_object,
+        left_on="object_synsets",
+        right_on="synsets",
+        how="left",
+    )
+    return relationships
 
 
-range_and_domain_classes_for_general_predicates['positive_domain_with_filtered_hypernyms'] = \
-    range_and_domain_classes_for_general_predicates['positive_domain_with_hypernyms'].apply(filter_hypernyms_list, args=(general_hypernyms_list_for_positive_domain,))
-range_and_domain_classes_for_general_predicates['positive_range_with_filtered_hypernyms'] = \
-    range_and_domain_classes_for_general_predicates['positive_range_with_hypernyms'].apply(filter_hypernyms_list, args=(general_hypernyms_list_for_positive_range,))
+def agg_domain_or_range(relationships, group_col, agg_col, target_col):
+    """Group *relationships* by *group_col* and collect non-NaN *agg_col* values."""
+    result = (
+        relationships.groupby(group_col)[agg_col]
+        .agg(lambda x: [c for c in x if pd.notna(c)])
+        .reset_index()
+        .rename(columns={agg_col: target_col})
+    )
+    result[target_col] = (
+        result[target_col].fillna("").apply(lambda x: x if isinstance(x, list) else [])
+    )
+    return result
 
 
-
-range_and_domain_classes_for_general_predicates['positive_domain_using_capable_of'] = [[] for _ in range(
-    len(range_and_domain_classes_for_general_predicates))]
-
-for index, row in range_and_domain_classes_for_general_predicates.iterrows():
-
-    union_set = set([row['capable_of']])
-
-    # Find subject_concepts for matching concepts in aligned_vg_relationships
-    subject_concepts = aligned_vg_relationships.loc[
-        aligned_vg_relationships['concept'].isin(union_set),
-        'subject_concept'
-    ].tolist()
-
-    range_and_domain_classes_for_general_predicates.at[index, 'positive_domain_using_capable_of'] = subject_concepts
-
-positive_domain_and_range_for_predicates = range_and_domain_classes_for_general_predicates[
-    ['concept', 'positive_domain_with_filtered_hypernyms', 'positive_range_with_filtered_hypernyms']]
-# joblib.dump(positive_domain_and_range_for_predicates, "positive_domain_and_range_for_predicates.joblib")
+def apply_filter_chain(series, admissible_hypernyms):
+    """Apply ``apply_thresholds`` then ``filter_hypernyms_list`` to each element."""
+    return series.apply(apply_thresholds).apply(
+        filter_hypernyms_list, args=(admissible_hypernyms,)
+    )
 
 
-## Generation of filtered related to hypernyms, filtered capable of hypernyms, filtered not capable of hypernyms columns, obtain by filtering the related_to_hypernyms, capable_of_hypernyms, not_capable_of_hypernyms columns, keeping only the general objects and attributes in Visual Genome
-semantic_and_functional_relations_general_predicates_with_hierarchies['filtered_related_to_hypernyms'] = \
-semantic_and_functional_relations_general_predicates_with_hierarchies['related_to_hypernyms'].apply(
-    filter_hypernyms_list, args=(general_hypernyms_list_for_positive_domain,))
-semantic_and_functional_relations_general_predicates_with_hierarchies['filtered_capable_of_hypernyms'] = \
-semantic_and_functional_relations_general_predicates_with_hierarchies['capable_of_hypernyms'].apply(
-    filter_hypernyms_list, args=(general_hypernyms_list_for_positive_domain,))
-semantic_and_functional_relations_general_predicates_with_hierarchies['filtered_not_capable_of_hypernyms'] = \
-semantic_and_functional_relations_general_predicates_with_hierarchies['not_capable_of_hypernyms'].apply(
-    filter_hypernyms_list, args=(general_hypernyms_list_for_negative_domain,))
-# joblib.dump(semantic_and_functional_relations_general_predicates_with_hierarchies, "semantic_and_functional_relations_general_predicates_with_hierarchies.joblib")
+# ── main pipeline ────────────────────────────────────────────────────────────
 
 
+def main():
 
-# joblib.dump(range_and_domain_classes_for_general_predicates, 'range_and_domain_classes_for_general_predicates2.joblib')
+    project_root = Path(__file__).resolve().parent.parent
+    data_dir = project_root / "data"
 
+    logger.info("Loading input data...")
+    aligned_unique_objects = joblib.load(
+        data_dir / "aligned_unique_objects3.joblib"
+    )
+    aligned_unique_predicates = joblib.load(
+        data_dir / "aligned_unique_predicates3.joblib"
+    )
+    aligned_vg_relationships = joblib.load(
+        data_dir / "aligned_relationships2.joblib"
+    )
+    general_objects_and_attributes = joblib.load(
+        data_dir / "50_general_objects_and_attributes.joblib"
+    )
+    general_predicates = joblib.load(
+        data_dir / "30_general_predicates.joblib"
+    )
+    objects_and_attributes_hierarchies = joblib.load(
+        data_dir / "objects_and_attributes_hierarchies3.joblib"
+    )
+    general_hypernyms_count = joblib.load(
+        data_dir / "general_hypernyms_count.joblib"
+    )
+    semantic_relations_general_objects_and_attributes = joblib.load(
+        data_dir / "semantic_relations_general_objects_and_attributes.joblib"
+    )
+    semantic_and_functional_relations_general_predicates = joblib.load(
+        data_dir / "semantic_and_functional_relations_general_predicates3.joblib"
+    )
+    semantic_and_functional_relations_general_predicates_with_hierarchies = joblib.load(
+        data_dir
+        / "semantic_and_functional_relations_general_predicates_with_hierarchies.joblib"
+    )
+
+    embedding_dict = load_numberbatch(data_dir / "numberbatch.joblib")
+
+    # ── Merge subject/object synsets with aligned concepts ──────────────────
+    logger.info("Merging subject/object synsets with aligned concepts...")
+    oa_to_join = build_oa_to_join(aligned_unique_objects)
+    aligned_vg_relationships = merge_subject_object_concepts(
+        aligned_vg_relationships, oa_to_join
+    )
+
+    # ── Positive Domain & Range ──────────────────────────────────────────────
+    logger.info("Generating positive domain and range...")
+    range_and_domain_classes_for_general_predicates = (
+        aligned_unique_predicates.copy()
+    )
+    range_and_domain_classes_for_general_predicates = (
+        range_and_domain_classes_for_general_predicates.merge(
+            semantic_and_functional_relations_general_predicates[
+                ["concept", "capable_of"]
+            ],
+            on="concept",
+            how="left",
+        )
+    )
+
+    domain_agg = agg_domain_or_range(
+        aligned_vg_relationships, "concept", "subject_concept", "positive_domain"
+    )
+    range_and_domain_classes_for_general_predicates = (
+        range_and_domain_classes_for_general_predicates.merge(
+            domain_agg, on="concept", how="left"
+        )
+    )
+
+    range_agg = agg_domain_or_range(
+        aligned_vg_relationships, "concept", "object_concept", "positive_range"
+    )
+    range_and_domain_classes_for_general_predicates = (
+        range_and_domain_classes_for_general_predicates.merge(
+            range_agg, on="concept", how="left"
+        )
+    )
+
+    # ── Hypernym expansion ───────────────────────────────────────────────────
+    logger.info("Adding hypernyms to domain and range...")
+    concept_to_hypernyms = dict(
+        zip(
+            objects_and_attributes_hierarchies["concept"],
+            objects_and_attributes_hierarchies["Hypernyms"],
+        )
+    )
+
+    range_and_domain_classes_for_general_predicates = (
+        add_hypernyms_to_domain_and_range(
+            range_and_domain_classes_for_general_predicates, concept_to_hypernyms
+        )
+    )
+
+    # ── Thresholds and filtering ─────────────────────────────────────────────
+    general_hypernyms_list = list(general_hypernyms_count["Hypernyms"])
+
+    for suffix in ["positive_domain", "positive_range"]:
+        range_and_domain_classes_for_general_predicates[
+            f"{suffix}_with_filtered_hypernyms"
+        ] = apply_filter_chain(
+            range_and_domain_classes_for_general_predicates[
+                f"{suffix}_with_hypernyms"
+            ],
+            general_hypernyms_list,
+        )
+
+    # ── Positive domain via CapableOf ────────────────────────────────────────
+    logger.info("Generating positive domain using CapableOf...")
+    capable_of_to_subjects = (
+        aligned_vg_relationships.groupby("concept")["subject_concept"]
+        .agg(list)
+        .to_dict()
+    )
+    range_and_domain_classes_for_general_predicates[
+        "positive_domain_using_capable_of"
+    ] = (
+        range_and_domain_classes_for_general_predicates["capable_of"]
+        .map(capable_of_to_subjects)
+        .apply(lambda x: x if isinstance(x, list) else [])
+    )
+
+    # ── Negative Domain & Range via NotCapableOf ─────────────────────────────
+    logger.info("Generating negative domain and range...")
+    range_and_domain_classes_for_general_predicates = (
+        range_and_domain_classes_for_general_predicates.merge(
+            semantic_and_functional_relations_general_predicates_with_hierarchies[
+                ["concept", "not_capable_of", "not_capable_of_hypernyms"]
+            ],
+            on="concept",
+            how="left",
+        )
+    )
+
+    for col, src in [
+        ("negative_domain", "not_capable_of"),
+        ("negative_range", "not_capable_of"),
+        ("negative_domain_with_hypernyms", "not_capable_of_hypernyms"),
+        ("negative_range_with_hypernyms", "not_capable_of_hypernyms"),
+    ]:
+        range_and_domain_classes_for_general_predicates[col] = (
+            range_and_domain_classes_for_general_predicates[src].apply(
+                lambda x: x if isinstance(x, list) else []
+            )
+        )
+
+    for col in ["negative_domain_with_hypernyms", "negative_range_with_hypernyms"]:
+        range_and_domain_classes_for_general_predicates[col] = (
+            range_and_domain_classes_for_general_predicates[col].apply(
+                apply_thresholds
+            )
+        )
+
+    for suffix in ["negative_domain", "negative_range"]:
+        range_and_domain_classes_for_general_predicates[
+            f"{suffix}_with_filtered_hypernyms"
+        ] = apply_filter_chain(
+            range_and_domain_classes_for_general_predicates[
+                f"{suffix}_with_hypernyms"
+            ],
+            general_hypernyms_list,
+        )
+
+    # ── Save positive domain/range output ────────────────────────────────────
+    positive_domain_and_range_for_predicates = range_and_domain_classes_for_general_predicates[
+        [
+            "concept",
+            "positive_domain_with_filtered_hypernyms",
+            "positive_range_with_filtered_hypernyms",
+        ]
+    ]
+    joblib.dump(
+        positive_domain_and_range_for_predicates,
+        data_dir / "positive_domain_and_range_for_predicates.joblib",
+    )
+
+    # ── Filter hypernym columns in semantic relations ────────────────────────
+    logger.info("Filtering hypernym columns in semantic relations...")
+    for src_col, dst_col, admissible in [
+        (
+            "related_to_hypernyms",
+            "filtered_related_to_hypernyms",
+            general_hypernyms_list,
+        ),
+        (
+            "capable_of_hypernyms",
+            "filtered_capable_of_hypernyms",
+            general_hypernyms_list,
+        ),
+        (
+            "not_capable_of_hypernyms",
+            "filtered_not_capable_of_hypernyms",
+            general_hypernyms_list,
+        ),
+    ]:
+        semantic_and_functional_relations_general_predicates_with_hierarchies[
+            dst_col
+        ] = semantic_and_functional_relations_general_predicates_with_hierarchies[
+            src_col
+        ].apply(
+            filter_hypernyms_list, args=(admissible,)
+        )
+
+    joblib.dump(
+        semantic_and_functional_relations_general_predicates_with_hierarchies,
+        data_dir
+        / "semantic_and_functional_relations_general_predicates_with_hierarchies.joblib",
+    )
+
+    # ── Save full range and domain DataFrame ─────────────────────────────────
+    joblib.dump(
+        range_and_domain_classes_for_general_predicates,
+        data_dir / "range_and_domain_classes_for_general_predicates2.joblib",
+    )
+
+    logger.info("Done.")
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s | %(message)s")
+    main()

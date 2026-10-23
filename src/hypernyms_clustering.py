@@ -14,8 +14,15 @@ semantic_and_functional_relations_general_predicates = joblib.load("semantic_and
 # Function to load Numberbatch embeddings and filter for English entries
 def load_numberbatch(file_path):
     embeddings = joblib.load(file_path)
-    english_embeddings = {key: value for key, value in embeddings.items() if key.startswith('/c/en/')}
-    return english_embeddings
+
+    sample_key = next(iter(embeddings), None)
+    if sample_key is not None and not sample_key.startswith('/c/'):
+        result = {}
+        for key, value in embeddings.items():
+            result[f'/c/en/{key}'] = value
+    else:
+        result = {key: value for key, value in embeddings.items() if key.startswith('/c/en/')}
+    return result
 
 # Load the Numberbatch embeddings
 file_path = 'numberbatch.joblib'  # Update with your file path

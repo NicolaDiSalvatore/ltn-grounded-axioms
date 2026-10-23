@@ -3,6 +3,7 @@ import pandas as pd
 import joblib
 import re
 import time
+from pathlib import Path
 
 
 semantic_relationships = ['/r/Antonym', '/r/DefinedAs', '/r/DistinctFrom',
@@ -12,8 +13,9 @@ semantic_relationships = ['/r/Antonym', '/r/DefinedAs', '/r/DistinctFrom',
 spatial_relationships = ['/r/AtLocation', '/r/LocatedNear']
 ontological_relationships = ['/r/DerivedFrom', '/r/InstanceOf', '/r/IsA', '/r/HasA', '/r/PartOf']
 
-
-def find_extended_synonyms_in_df(df, admissible_concepts=None, db_path="assertions.db",  max_depth=2):
+project_root = Path(__file__).resolve().parent.parent
+data_dir = project_root / "data"
+def find_extended_synonyms_in_df(df, admissible_concepts=None, db_path=data_dir / "assertions.db",  max_depth=2):
     """
     Finds extended synonyms for each concept in the DataFrame by querying ConceptNet.
 
@@ -119,7 +121,7 @@ def find_extended_synonyms_in_df(df, admissible_concepts=None, db_path="assertio
     return df
 
 
-def find_extended_antonyms_in_df(df, admissible_concepts=None, db_path="assertions.db",  max_depth=0):
+def find_extended_antonyms_in_df(df, admissible_concepts=None, db_path=data_dir / "assertions.db",  max_depth=0):
     """
     Finds and adds extended antonyms for each concept in the given DataFrame.
 
@@ -183,14 +185,15 @@ def find_extended_antonyms_in_df(df, admissible_concepts=None, db_path="assertio
         return sorted(retrieve_antonyms(concept))
 
     def postprocessing_concepts_list(concepts_list):
+        filtered = []
         for concept in concepts_list:
             concept = re.sub(r"/[a-z]+$", "", concept)
             if concept == "/c/en":
-                concept = ""
-            if (admissible_concepts is not None) and (concept not in admissible_concepts):
-                concept = ""
-            concept = re.sub(r"/[a-z]+$", "", concept)
-        return concepts_list
+                continue
+            if admissible_concepts is not None and concept not in admissible_concepts:
+                continue
+            filtered.append(concept)
+        return filtered
 
 
     # Add a new column with synonyms

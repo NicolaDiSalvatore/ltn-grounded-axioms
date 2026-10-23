@@ -54,7 +54,7 @@ def standardize_most_similar_concept(df, column_name = 'most_similar_concept'):
     :return pd.DataFrame: DataFrame with the standardized 'column_name' column.
     """
     def format_concept(concept):
-        if concept is None:
+        if concept is None or (isinstance(concept, float) and pd.isna(concept)):
             return None
 
         if isinstance(concept, list):
@@ -230,22 +230,25 @@ def calculate_alignment_metrics(df, top_k=5):
 
     for similarities in df['top_5_similarities']:
         similarities = sorted(similarities, reverse=True)
+        n_others = len(similarities) - 1
 
         # Mean Similarity
         mean_similarity = np.mean(similarities)
         metrics['mean_similarity'].append(mean_similarity)
 
         # Ratio between the top similarity and the mean of the others
-        ratio_to_mean = similarities[0] / np.mean(similarities[1:])
+        if n_others > 0:
+            ratio_to_mean = similarities[0] / np.mean(similarities[1:])
+            difference_to_mean = similarities[0] - np.mean(similarities[1:])
+        else:
+            ratio_to_mean = 1.0
+            difference_to_mean = 0.0
         metrics['ratio_to_mean'].append(ratio_to_mean)
-
-        # Difference between the top similarity and the botton similarity
-        similarity_dropoff = similarities[0] - similarities[-1] if len(similarities) > 1 else 0
-        metrics['similarity_dropoff'].append(similarity_dropoff)
-
-        # Difference  between top similarity and the mean of the others
-        difference_to_mean = similarities[0] - np.mean(similarities[1:])
         metrics['difference_to_mean'].append(difference_to_mean)
+
+        # Difference between the top similarity and the bottom similarity
+        similarity_dropoff = similarities[0] - similarities[-1] if n_others > 0 else 0
+        metrics['similarity_dropoff'].append(similarity_dropoff)
 
         # Standard Deviation of Similarities
         # std_similarity = np.std(similarities)
@@ -340,23 +343,26 @@ def count_negative_axioms_for_df(predicate, negative_fol_axioms):
 
 
 def count_equivalence_axioms_for_df(predicate, fol_axioms_df):
+    if not isinstance(predicate, str) or fol_axioms_df.empty:
+        return 0
+
+    predicate_base = predicate.split('/')[-1]
     count = 0
-    predicate_base = predicate.split('/')[-1]  # Extract the predicate name, e.g., 'climb' from '/c/en/climb'
 
-    if isinstance(predicate_base, str):  # Ensure the predicate base is a string before processing
-        for axiom in fol_axioms_df[0]:
-            if isinstance(axiom, str):  # Ensure the axiom is a string
-                # Pattern to find biconditionals of form "predicate(x, y) ↔ another_predicate(x, y)"
-                biconditional_pattern = rf"\b{predicate_base}\(x, y\)\s*↔|\s*↔\s*\b{predicate_base}\(x, y\)"
-
-                # If the axiom contains a biconditional statement with the predicate on either side
-                if re.search(biconditional_pattern, axiom):
-                    count += 1
+    for axiom in fol_axioms_df['axiom']:
+        if isinstance(axiom, str):
+            biconditional_pattern = rf"\b{predicate_base}\(x, y\)\s*↔|\s*↔\s*\b{predicate_base}\(x, y\)"
+            if re.search(biconditional_pattern, axiom):
+                count += 1
     return count
 
 
 def process_row(subject_axioms, object_axioms, predicate_axiom=None):
-    axioms_set = set(subject_axioms + object_axioms)
+    if not isinstance(subject_axioms, list) or not isinstance(object_axioms, list):
+        return []
+
+    axioms_set = set(subject_axioms)
+    axioms_set.update(object_axioms)
 
     if predicate_axiom is not None:
         if isinstance(predicate_axiom, str):
@@ -366,6 +372,60 @@ def process_row(subject_axioms, object_axioms, predicate_axiom=None):
 
     return list(axioms_set)
 
+
+def precompute_lhs_counts(axiom_df):
+    """Precompute {predicate: count} from a DataFrame with an 'axiom' column.
+
+    Precomputes cleaned LHS predicates once instead of re-splitting on every
+    call to count_predicate_in_lhs.
+    """
+    if axiom_df is None or axiom_df.empty:
+        return {}
+    df = axiom_df[axiom_df["axiom"].notna()].copy()
+    df["axiom"] = df["axiom"].astype(str)
+    lhs = df["axiom"].str.split(r"→|->").str[0].str.strip()
+    lhs_cleaned = lhs.map(lambda x: re.sub(r"\([^)]+\)", "", x))
+    return lhs_cleaned.value_counts().to_dict()
+
+
+def precompute_negative_counts(negative_fol_axioms_df):
+    """Precompute {predicate: count} for negative axioms.
+
+    Extracts the negated predicate name from each axiom and counts
+    occurrences, so the script can use .map() instead of per-row iteration.
+    """
+    counts = {}
+    col = negative_fol_axioms_df["negative_fol_axioms"]
+    for axiom in col:
+        if not isinstance(axiom, str):
+            continue
+        if "∨" not in axiom:
+            continue
+        m = re.search(r"¬([^(]+)\(", axiom)
+        if m:
+            pred = m.group(1)
+            counts[pred] = counts.get(pred, 0) + 1
+    return counts
+
+
+def precompute_equivalence_counts(fol_axioms_df):
+    """Precompute {predicate: count} for equivalence axioms.
+
+    Extracts the predicate name from each biconditional axiom and counts
+    occurrences, so the script can use .map() instead of per-row iteration.
+    """
+    counts = {}
+    col = fol_axioms_df["axiom"]
+    for axiom in col:
+        if not isinstance(axiom, str):
+            continue
+        m = re.search(r"([^/\s]+)\(x,\s*y\)\s*↔", axiom)
+        if not m:
+            m = re.search(r"↔\s*([^/\s]+)\(x,\s*y\)", axiom)
+        if m:
+            pred_base = m.group(1)
+            counts[pred_base] = counts.get(pred_base, 0) + 1
+    return counts
 
 
 columns = [

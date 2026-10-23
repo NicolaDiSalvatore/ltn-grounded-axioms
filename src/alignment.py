@@ -1,11 +1,21 @@
+import logging
 import joblib
 import numpy as np
-from scipy.spatial.distance import cosine
 from nltk.corpus import wordnet as wn
 import spacy
 import re
+from functools import lru_cache
 from nltk.corpus import words
+
+logger = logging.getLogger(__name__)
 nlp = spacy.load("en_core_web_sm")
+
+_WORDS_SET = set(w.lower() for w in words.words())
+
+
+@lru_cache(maxsize=None)
+def _get_pos(lemma):
+    return nlp(lemma)[0].pos_
 
 
 def load_numberbatch(file_path):
@@ -16,19 +26,21 @@ def load_numberbatch(file_path):
     """
     embeddings = joblib.load(file_path)
 
-    # Filter for English entries
-    english_embeddings = {key: value for key, value in embeddings.items() if key.startswith('/c/en/')}
+    # The stored key format depends on the source. If keys are plain words,
+    # wrap them with /c/en/ URI prefix so downstream lookups (which use
+    # /c/en/{lemma}) always find a match.
+    sample_key = next(iter(embeddings), None)
+    if sample_key is not None and not sample_key.startswith('/c/'):
+        english_embeddings = {}
+        for key, value in embeddings.items():
+            english_embeddings[f'/c/en/{key}'] = value
+    else:
+        english_embeddings = {key: value for key, value in embeddings.items() if key.startswith('/c/en/')}
     return english_embeddings
 
 
-
 def format_concept(value):
-    """
-    Format a concept in the ConceptNet format (/c/en/{value})
-    :param value: concept to be formatted
-    :return: the formatted concept
-    """
-    if value is None:
+    if value is None or (isinstance(value, float) and np.isnan(value)):
         return None
     elif not value.startswith('/c/en/'):
         return f'/c/en/{value}'
@@ -36,11 +48,10 @@ def format_concept(value):
         return value
 
 
-
 def get_synset_embedding(synsets, embeddings_dict):
     """
     Function to get the synsets embedding
-    :param synsets: synsets among which I should calcualte the embedding
+    :param synsets: synsets among which I should calculate the embedding
     :param embeddings_dict: dictionary containing the embeddings
     :return: the embedding calculated considering all the synsets
     """
@@ -53,14 +64,13 @@ def get_synset_embedding(synsets, embeddings_dict):
                 lemma_key = f'/c/en/{lemma.lower()}'
                 if lemma_key in embeddings_dict:
                     vectors.append(embeddings_dict[lemma_key])
-        except:
+        except Exception:
             pass
 
     if vectors:
         return np.mean(vectors, axis=0)  # Return the average vector
     else:
         return None
-
 
 
 def find_most_similar_batch(synset_embedding, vectors, batch_size=10000):
@@ -74,29 +84,19 @@ def find_most_similar_batch(synset_embedding, vectors, batch_size=10000):
     if synset_embedding is None:
         return None, 0.0
 
-    # Normalize the synset_embedding
     synset_embedding = synset_embedding / np.linalg.norm(synset_embedding)
 
     max_similarity = -1
     best_concept_idx = None
 
-    # Process vectors in batches to save memory
-    num_batches = len(vectors) // batch_size + 1
+    num_batches = (len(vectors) + batch_size - 1) // batch_size
 
     for i in range(num_batches):
         start_idx = i * batch_size
         end_idx = min((i + 1) * batch_size, len(vectors))
-
-        # Get the current batch of vectors
         batch = vectors[start_idx:end_idx]
+        similarities = np.dot(batch, synset_embedding)
 
-        # Normalize the batch
-        batch_norm = batch / np.linalg.norm(batch, axis=1, keepdims=True)
-
-        # Compute cosine similarity between synset_embedding and the batch
-        similarities = np.dot(batch_norm, synset_embedding)
-
-        # Find the best match in this batch
         batch_max_idx = np.argmax(similarities)
         batch_max_similarity = similarities[batch_max_idx]
 
@@ -125,20 +125,16 @@ def find_most_similar_hybrid(synset_embedding, vectors, embeddings_dict, concept
     max_similarity = -1
 
     # Check similarity with lemmas and synset name
+    synset_norm = synset_embedding / np.linalg.norm(synset_embedding)
     for synset_name in synsets:
-        # Check for the synset name itself
-        if f'/c/en/{synset_name.lower()}' in embeddings_dict:
-            similarity = 1 - cosine(synset_embedding, embeddings_dict[f'/c/en/{synset_name.lower()}'])
+        lemma_stem = synset_name.split(".")[0].lower()
+        lemma_key = f'/c/en/{lemma_stem}'
+        if lemma_key in embeddings_dict:
+            lemma_embedding = embeddings_dict[lemma_key]
+            lemma_norm = lemma_embedding / (np.linalg.norm(lemma_embedding) + 1e-10)
+            similarity = float(np.dot(synset_norm, lemma_norm))
             if similarity > max_similarity:
-                best_concept = synset_name
-                max_similarity = similarity
-
-    # Now check lemmas
-    for lemma_key, lemma_vector in embeddings_dict.items():
-        similarity = 1 - cosine(synset_embedding, lemma_vector)
-        if similarity > 0.9:  # Threshold for high similarity
-            if similarity > max_similarity:
-                best_concept = lemma_key.split('/')[-1]  # Get the concept name from the key
+                best_concept = lemma_key
                 max_similarity = similarity
 
     # If no high similarity match, fallback to searching the full batch
@@ -163,40 +159,32 @@ def find_similar_concepts_in_dataframe(df, embeddings_dict, vectors, concepts):
     df['most_similar_concept'] = None
     df['similarity'] = 0.0
 
-    # Create a cache to store results for previously processed synsets
+    unique_keys = set()
+    for synsets in df['synsets']:
+        if isinstance(synsets, list) and len(synsets) > 0:
+            unique_keys.add(tuple(sorted(synsets)))
+
     synset_cache = {}
+    for synset_key in unique_keys:
+        synset_list = list(synset_key)
+        synset_embedding = get_synset_embedding(synset_list, embeddings_dict)
+        best_concept, similarity = find_most_similar_hybrid(
+            synset_embedding, vectors, embeddings_dict, concepts, synset_list
+        )
+        synset_cache[synset_key] = (best_concept, similarity)
 
-    for idx, row in df.iterrows():
-        synsets = row['synsets']  # List of synsets
-        synset_key = tuple(sorted(synsets))  # Use sorted tuple of synsets as a key
+    def lookup(synsets):
+        if isinstance(synsets, list) and len(synsets) > 0:
+            result = synset_cache.get(tuple(sorted(synsets)))
+            if result is not None:
+                return result
+        return None, 0.0
 
-        # Check if this synset has already been processed
-        if synset_key in synset_cache:
-            # If it's already processed, reuse the cached result
-            best_concept, similarity = synset_cache[synset_key]
-        else:
-            # Otherwise, compute the most similar concept
-            synset_embedding = get_synset_embedding(synsets, embeddings_dict)
-
-            # Use hybrid approach for concept search
-            best_concept, similarity = find_most_similar_hybrid(synset_embedding, vectors, embeddings_dict, concepts,
-                                                                synsets)
-
-            # Cache the result for future use
-            synset_cache[synset_key] = (best_concept, similarity)
-
-        if best_concept is not None:
-            df.at[idx, 'most_similar_concept'] = best_concept
-            df.at[idx, 'similarity'] = similarity
+    results = df['synsets'].apply(lookup)
+    df['most_similar_concept'] = [r[0] for r in results]
+    df['similarity'] = [r[1] for r in results]
 
     return df
-
-
-
-
-
-
-
 
 
 def get_synset_embedding_with_pos(synsets, embeddings_dict):
@@ -212,37 +200,30 @@ def get_synset_embedding_with_pos(synsets, embeddings_dict):
     synsets_pos = None
 
     for synset_name in synsets:
-        print(f"Processing synset: {synset_name}")
+        logger.debug(f"Processing synset: {synset_name}")
         try:
             synset = wn.synset(synset_name)
             lemmas = synset.lemma_names()
             for lemma in lemmas:
-                # Eliminate POS and index
-                lemma_key = f'/c/en/{lemma.lower() }'
+                lemma_key = f'/c/en/{lemma.lower()}'
 
                 if lemma_key in embeddings_dict:
                     vectors.append(embeddings_dict[lemma_key])
                     if synsets_pos is None:
-                        synsets_pos = nlp(lemma)
+                        synsets_pos = _get_pos(lemma)
                 else:
-                    print(f"Missing embedding for {lemma_key}")
+                    logger.debug(f"Missing embedding for {lemma_key}")
 
         except Exception as e:
-            print(f"Error processing synset {synset_name}: {e}")
+            logger.debug(f"Error processing synset {synset_name}: {e}")
 
     if vectors:
-        return np.mean(vectors, axis=0), synsets_pos  # Return the average vector
+        return np.mean(vectors, axis=0), synsets_pos
     else:
-        print("No valid vectors found.")
+        logger.debug("No valid vectors found.")
         return None, None
 
 
-
-
-
-
-
-#
 def is_valid_concept(concept):
 
     """
@@ -255,7 +236,7 @@ def is_valid_concept(concept):
         return False
 
     # Check if the concept is in the list of English words
-    if concept.lower() not in words.words():
+    if concept.lower() not in _WORDS_SET:
         return False
 
     # Use spaCy to check if the concept is a named entity
@@ -265,18 +246,6 @@ def is_valid_concept(concept):
             return False
 
     return True
-
-
-# Example usage
-# concepts = ['/c/en/dog', '/c/en/ablude', '/c/en/ahwai', '/c/en/50', '/c/en/run']
-# valid_concepts = []
-#
-# for concept in concepts:
-#     lemma = concept.split('/')[2]  # Extract the lemma from the concept
-#     if is_valid_concept(lemma):
-#         valid_concepts.append(concept)
-#
-# print("Valid concepts:", valid_concepts)
 
 def find_top_5_similar_batch(synset_embedding, vectors, concepts, synset_pos, batch_size=10000):
     """
@@ -292,31 +261,26 @@ def find_top_5_similar_batch(synset_embedding, vectors, concepts, synset_pos, ba
     if synset_embedding is None:
         return [], []
 
-    # Normalize the synset_embedding
     synset_embedding = synset_embedding / np.linalg.norm(synset_embedding)
 
     top_20_concepts = []
 
-    num_batches = len(vectors) // batch_size + (1 if len(vectors) % batch_size != 0 else 0)
+    num_batches = (len(vectors) + batch_size - 1) // batch_size
 
     for i in range(num_batches):
         start_idx = i * batch_size
         end_idx = min((i + 1) * batch_size, len(vectors))
-
-        # Get the current batch of vectors
         batch = vectors[start_idx:end_idx]
 
         if len(batch) == 0:
             continue
 
-        # Normalize the batch
-        batch_norm = batch / np.linalg.norm(batch, axis=1, keepdims=True)
+        similarities = np.dot(batch, synset_embedding)
 
-        # Compute cosine similarity between synset_embedding and batch
-        similarities = np.dot(batch_norm, synset_embedding)
-
-        # Sort indices by descending similarity
-        top_batch_idx = np.argsort(similarities)[::-1]  # Indices in descending order of similarity
+        # Use partial sort for top 200 candidates, then fully sort those
+        n_candidates = min(200, len(similarities))
+        top_batch_idx = np.argpartition(similarities, -n_candidates)[-n_candidates:]
+        top_batch_idx = top_batch_idx[np.argsort(similarities[top_batch_idx])[::-1]]
         top_batch_sim = similarities[top_batch_idx]
 
         # Convert np.float32 to regular float
@@ -339,7 +303,7 @@ def find_top_5_similar_batch(synset_embedding, vectors, concepts, synset_pos, ba
             break
 
     # Now that we have the top 20, filter them by POS
-    matching_pos_concepts = [(idx, sim) for idx, sim in top_20_concepts if nlp(concepts[idx].split('/')[-1]) == synset_pos]
+    matching_pos_concepts = [(idx, sim) for idx, sim in top_20_concepts if synset_pos is not None and _get_pos(concepts[idx].split('/')[-1]) == synset_pos]
 
     # If there are fewer than 5 matching POS concepts, fill with other top concepts
     if len(matching_pos_concepts) < 5:
@@ -376,21 +340,29 @@ def find_top_5_similar_hybrid(synset_embedding, vectors, embeddings_dict, concep
 
     top_concepts = []
 
-
     # Check similarity with lemmas and synset name
+    synset_norm = synset_embedding / np.linalg.norm(synset_embedding)
     for synset_name in synsets:
         lemma_key = f'/c/en/{synset_name.split(".")[0].lower()}'
         if lemma_key in embeddings_dict:
-            similarity = 1 - cosine(synset_embedding, embeddings_dict[lemma_key])
+            lemma_embedding = embeddings_dict[lemma_key]
+            lemma_norm = lemma_embedding / (np.linalg.norm(lemma_embedding) + 1e-10)
+            similarity = float(np.dot(synset_norm, lemma_norm))
             top_concepts.append((lemma_key, similarity))
         else:
-            print(f"Missing embedding for {lemma_key}")
+            logger.debug(f"Missing embedding for {lemma_key}")
 
     # If not enough concepts, fallback to batch search
     if len(top_concepts) < 5:
         top_batch_concepts, top_batch_similarities = find_top_5_similar_batch(
             synset_embedding, vectors, concepts, synsets_pos, batch_size)
-        top_concepts.extend(zip(top_batch_concepts, top_batch_similarities))
+        seen = set(c for c, _ in top_concepts)
+        for c, s in zip(top_batch_concepts, top_batch_similarities):
+            if c not in seen:
+                top_concepts.append((c, s))
+                seen.add(c)
+                if len(top_concepts) >= 5:
+                    break
 
     # Sort by similarity and return top 5
     top_concepts = sorted(top_concepts, key=lambda x: x[1], reverse=True)[:5]
@@ -409,30 +381,31 @@ def find_top_5_similar_concepts_in_dataframe(df, embeddings_dict, vectors, conce
     """
     df['top_5_concepts'] = None
     df['top_5_similarities'] = None
+
+    unique_keys = set()
+    for synsets in df['synsets']:
+        if isinstance(synsets, list) and len(synsets) > 0:
+            unique_keys.add(tuple(sorted(synsets)))
+
     synset_cache = {}
+    for synset_key in unique_keys:
+        synset_list = list(synset_key)
+        synset_embedding, synsets_pos = get_synset_embedding_with_pos(synset_list, embeddings_dict)
+        top_5_concepts, top_5_similarities = find_top_5_similar_hybrid(
+            synset_embedding, vectors, embeddings_dict, concepts, synset_list, synsets_pos
+        )
+        synset_cache[synset_key] = (top_5_concepts, top_5_similarities)
 
-    for idx, row in df.iterrows():
-        synsets = row['synsets']
-        synset_key = tuple(sorted(synsets))
+    def lookup(synsets):
+        if isinstance(synsets, list) and len(synsets) > 0:
+            result = synset_cache.get(tuple(sorted(synsets)))
+            if result is not None:
+                return result
+        return None, None
 
-        # Check cache
-        if synset_key in synset_cache:
-            top_5_concepts, top_5_similarities = synset_cache[synset_key]
-        else:
-            synset_embedding, synsets_pos = get_synset_embedding_with_pos(synsets, embeddings_dict)
-
-            # Use hybrid approach
-            top_5_concepts, top_5_similarities = find_top_5_similar_hybrid(
-                synset_embedding, vectors, embeddings_dict, concepts, synsets, synsets_pos)
-
-            synset_cache[synset_key] = (top_5_concepts, top_5_similarities)
-
-        # Update DataFrame
-        if top_5_concepts:
-            df.at[idx, 'top_5_concepts'] = top_5_concepts
-            df.at[idx, 'top_5_similarities'] = top_5_similarities
-        else:
-            print(f"No top concepts found for index {idx}")
+    results = df['synsets'].apply(lookup)
+    df['top_5_concepts'] = [r[0] for r in results]
+    df['top_5_similarities'] = [r[1] for r in results]
 
     return df
 

@@ -10,116 +10,185 @@ Step-by-step overview of the script:
 6. Expand Relationships Beyond VG Pairs.
 """
 
-
-
 import joblib
-from src.triples_generation import add_related_and_capable_to_concept_columns, add_related_and_capable_columns, add_related_and_capable_to_synonyms_columns, add_related_and_capable_to_antonyms_columns, format_predicate, find_relationships_with_synonyms, find_relationships_with_synonyms_complete
+from src.triples_generation import (
+    add_related_and_capable_to_concept_columns,
+    add_related_and_capable_columns,
+    add_related_and_capable_to_synonyms_columns,
+    add_related_and_capable_to_antonyms_columns,
+    format_predicate,
+    find_relationships_with_synonyms,
+    find_relationships_with_synonyms_complete,
+)
 import logging
 import pandas as pd
-import src
+from pathlib import Path
 
-logger = logging.getLogger("scripts.process_triples_generation")
-
-
-# relationships_within_visual_genome = joblib.load('relationships_within_visual_genome.joblib')
-# relationships_starting_from_visual_genome_objects = joblib.load('relationships_starting_from_visual_genome_objects.joblib')
-# relationships_ending_in_visual_genome_objects = joblib.load('relationships_ending_in_visual_genome_objects.joblib')
-aligned_unique_objects = joblib.load('aligned_unique_objects3.joblib')
-aligned_unique_predicates = joblib.load('aligned_unique_predicates3.joblib')
-aligned_vg_relationships = joblib.load('aligned_relationships2.joblib')
-aligned_unique_attributes = joblib.load('aligned_unique_attributes3.joblib')
-aligned_unique_objects_and_attributes = joblib.load('aligned_unique_objects_and_attributes3.joblib')
-general_objects_and_attributes = joblib.load('50_general_objects_and_attributes.joblib')
-general_predicates = joblib.load('30_general_predicates.joblib')
-objects_and_attributes_hierarchies = joblib.load('objects_and_attributes_hierarchies3.joblib')
-hypernyms_count = joblib.load('hypernyms_count.joblib')
-semantic_relations_general_predicates = joblib.load('semantic_relations_general_predicates.joblib')
-semantic_relations_predicates = joblib.load('concepts_semantically_related_to_predicates3.joblib')
-semantic_relations_general_objects_and_attributes = joblib.load('semantic_relations_general_objects_and_attributes.joblib')
+logger = logging.getLogger("scripts.process_triples_generations")
 
 
-
-aligned_objects = joblib.load('aligned_objects.joblib')
-objects_concepts = aligned_objects['most_similar_concept']
-objects_concepts = objects_concepts.apply(format_predicate)
-objects_concepts = objects_concepts.to_frame()
-objects_concepts = objects_concepts.dropna()
-objects_count = objects_concepts.value_counts()
-objects_low_frequency_threshold = objects_count.quantile(0.25)
-objects_count = objects_count.to_frame(name='objects_count').reset_index()
-objects_count.columns = ['concept', 'count']
-# objects_count['isLowFrequency'] = (objects_count['count'] <= objects_low_frequency_threshold)
-objects_concepts = objects_concepts.drop_duplicates()
-objects_concepts.columns = ['concept']
+# ── helpers (extracted for testability) ──────────────────────────────────────
 
 
+def process_concept_section(df, concept_col, name):
+    """Extract, format, count, and threshold a concept column.
 
-aligned_relationships = joblib.load('aligned_relationships.joblib')
-predicates_concepts = aligned_relationships['most_similar_concept']
-predicates_concepts = predicates_concepts.apply(format_predicate)
-predicates_concepts = predicates_concepts.to_frame()
-predicates_concepts = predicates_concepts.dropna()
-predicates_count = predicates_concepts.value_counts()
-predicates_low_frequency_threshold = predicates_count.quantile(0.25)
-predicates_count = predicates_count.to_frame(name='predicates_count').reset_index()
-predicates_count.columns = ['concept', 'count']
-predicates_count['isLowFrequency'] = (predicates_count['count'] <= predicates_low_frequency_threshold)
-predicates_concepts = predicates_concepts.drop_duplicates()
-predicates_concepts.columns = ['concept']
-
-
-
-aligned_attributes = joblib.load('aligned_attributes.joblib')
-attributes_concepts = aligned_attributes['most_similar_concept']
-attributes_concepts = attributes_concepts.apply(format_predicate)
-attributes_concepts = attributes_concepts.to_frame()
-attributes_concepts = attributes_concepts.dropna()
-attributes_count = attributes_concepts.value_counts()
-attributes_low_frequency_threshold = attributes_count.quantile(0.25)
-attributes_count = attributes_count.to_frame(name='attributes_count').reset_index()
-attributes_count.columns = ['concept', 'count']
-attributes_count['isLowFrequency'] = (attributes_count['count'] <= attributes_low_frequency_threshold)
-attributes_concepts = attributes_concepts.drop_duplicates()
-attributes_concepts.columns = ['concept']
+    Returns
+    -------
+    (concepts_df, count_df)
+        concepts_df : DataFrame with a single 'concept' column (unique).
+        count_df    : DataFrame with columns ['concept', 'count', 'isLowFrequency'].
+    """
+    col = df[concept_col]
+    col = col.dropna()
+    col = col.apply(format_predicate)
+    col = col.to_frame()
+    col = col.dropna()
+    count_df = col.value_counts()
+    count_df = count_df.to_frame(name=f"{name}_count").reset_index()
+    count_df.columns = ["concept", "count"]
+    low_threshold = count_df["count"].quantile(0.25)
+    count_df["isLowFrequency"] = count_df["count"] <= low_threshold
+    concepts = col.drop_duplicates()
+    concepts.columns = ["concept"]
+    return concepts, count_df
 
 
-concepts_count = pd.concat([objects_count, attributes_count, predicates_count])
-concepts_count = concepts_count.groupby('concept', as_index=False).sum()
-low_frequency_threshold = concepts_count['count'].quantile(0.25)
-concepts_count['isLowFrequency'] = (concepts_count['count'] <= low_frequency_threshold)
+def build_concepts_count(objects_count, attributes_count, predicates_count):
+    """Concatenate per-type counts, groupby sum, and compute low-frequency threshold."""
+    concepts_count = pd.concat(
+        [objects_count, attributes_count, predicates_count]
+    )
+    concepts_count = concepts_count.groupby("concept", as_index=False).sum()
+    low_threshold = concepts_count["count"].quantile(0.25)
+    concepts_count["isLowFrequency"] = concepts_count["count"] <= low_threshold
+    return concepts_count
 
 
-# Retrieve the Conceptnet relationships between couples of Visual Genome objects/attributes/relationships (including synonyms)
-relationships_within_visual_genome = find_relationships_with_synonyms(concepts_count)
-relationships_within_visual_genome = relationships_within_visual_genome[relationships_within_visual_genome['start'] != relationships_within_visual_genome['end']]
-relationships_within_visual_genome['startIsPredicate'] = relationships_within_visual_genome['start'].isin(predicates_concepts['concept'])
-relationships_within_visual_genome['endIsPredicate'] = relationships_within_visual_genome['end'].isin(predicates_concepts['concept'])
-relationships_within_visual_genome = pd.merge(relationships_within_visual_genome, concepts_count, left_on='start', right_on='concept', how='left')
-relationships_within_visual_genome = pd.merge(relationships_within_visual_genome, concepts_count, left_on='end', right_on='concept', how='left', suffixes=('', '_end_concept'))
-relationships_within_visual_genome.rename(columns={'count': 'count_start_concept', 'isLowFrequency': 'isLowFrequency_start_concept'}, inplace=True)
-relationships_within_visual_genome.drop(columns=['concept', 'concept_end_concept'], inplace=True)
-# joblib.dump(relationships_within_visual_genome, 'relationships_within_visual_genome.joblib')
-# relationships_within_visual_genome.to_json('relationships_within_visual_genome.json', orient='records', lines=True)
+def build_relationships_within_vg(concepts_count, predicates_concepts):
+    """Find ConceptNet relationships within VG concepts and enrich with metadata."""
+    relationships = find_relationships_with_synonyms(concepts_count)
+    relationships = relationships[
+        relationships["start"] != relationships["end"]
+    ]
+    relationships["startIsPredicate"] = relationships["start"].isin(
+        predicates_concepts["concept"]
+    )
+    relationships["endIsPredicate"] = relationships["end"].isin(
+        predicates_concepts["concept"]
+    )
+    relationships = pd.merge(
+        relationships,
+        concepts_count,
+        left_on="start",
+        right_on="concept",
+        how="left",
+    )
+    relationships = pd.merge(
+        relationships,
+        concepts_count,
+        left_on="end",
+        right_on="concept",
+        how="left",
+        suffixes=("", "_end_concept"),
+    )
+    relationships.rename(
+        columns={
+            "count": "count_start_concept",
+            "isLowFrequency": "isLowFrequency_start_concept",
+        },
+        inplace=True,
+    )
+    relationships.drop(
+        columns=["concept", "concept_end_concept"], inplace=True
+    )
+    return relationships
 
 
-relationships_starting_from_visual_genome_objects, relationships_ending_in_visual_genome_objects = find_relationships_with_synonyms_complete(objects_concepts)
-# joblib.dump(relationships_starting_from_visual_genome_objects, "relationships_starting_from_visual_genome_objects.joblib")
-# joblib.dump(relationships_ending_in_visual_genome_objects, "relationships_ending_in_visual_genome_objects.joblib")
-# relationships_starting_from_visual_genome_objects.to_json('relationships_starting_from_visual_genome_objects.json', orient='records', lines=True)
-# relationships_ending_in_visual_genome_objects.to_json('relationships_ending_in_visual_genome_objects.json', orient='records', lines=True)
+# ── main pipeline ────────────────────────────────────────────────────────────
 
 
+def main():
 
-# semantic_and_functional_relations_general_predicates = add_related_and_capable_columns(semantic_relations_general_predicates)
-semantic_and_functional_relations_general_predicates = add_related_and_capable_columns(aligned_unique_predicates)
+    project_root = Path(__file__).resolve().parent.parent
+    data_dir = project_root / "data"
+
+    aligned_unique_objects = joblib.load(
+        data_dir / "aligned_unique_objects3.joblib"
+    )
+    aligned_unique_predicates = joblib.load(
+        data_dir / "aligned_unique_predicates3.joblib"
+    )
+    general_objects_and_attributes = joblib.load(
+        data_dir / "50_general_objects_and_attributes.joblib"
+    )
+    general_predicates = joblib.load(
+        data_dir / "30_general_predicates.joblib"
+    )
+    semantic_relations_general_predicates = joblib.load(
+        data_dir / "semantic_relations_general_predicates.joblib"
+    )
+
+    aligned_objects = joblib.load(data_dir / "aligned_objects.joblib")
+    objects_concepts, objects_count = process_concept_section(
+        aligned_objects, "most_similar_concept", "objects_count"
+    )
+
+    aligned_relationships = joblib.load(
+        data_dir / "aligned_relationships2.joblib"
+    )
+    predicates_concepts, predicates_count = process_concept_section(
+        aligned_relationships, "concept", "predicates_count"
+    )
+
+    aligned_attributes = joblib.load(data_dir / "aligned_attributes.joblib")
+    attributes_concepts, attributes_count = process_concept_section(
+        aligned_attributes, "most_similar_concept", "attributes_count"
+    )
+
+    concepts_count = build_concepts_count(
+        objects_count, attributes_count, predicates_count
+    )
+
+    relationships_within_visual_genome = build_relationships_within_vg(
+        concepts_count, predicates_concepts
+    )
+    joblib.dump(
+        relationships_within_visual_genome,
+        data_dir / "relationships_within_visual_genome.joblib",
+    )
+
+    (
+        relationships_starting_from_visual_genome_objects,
+        relationships_ending_in_visual_genome_objects,
+    ) = find_relationships_with_synonyms_complete(objects_concepts)
+
+    semantic_and_functional_relations_general_predicates = (
+        add_related_and_capable_columns(
+            semantic_relations_general_predicates
+        )
+    )
+    semantic_and_functional_relations_general_predicates = (
+        add_related_and_capable_to_synonyms_columns(
+            semantic_and_functional_relations_general_predicates
+        )
+    )
+    semantic_and_functional_relations_general_predicates = (
+        add_related_and_capable_to_concept_columns(
+            semantic_and_functional_relations_general_predicates
+        )
+    )
+    semantic_and_functional_relations_general_predicates = (
+        add_related_and_capable_to_antonyms_columns(
+            semantic_and_functional_relations_general_predicates
+        )
+    )
+
+    joblib.dump(
+        semantic_and_functional_relations_general_predicates,
+        data_dir / "semantic_and_functional_relations_general_predicates3.joblib",
+    )
 
 
-semantic_and_functional_relations_general_predicates = add_related_and_capable_to_synonyms_columns(semantic_relations_general_predicates)
-semantic_and_functional_relations_general_predicates = add_related_and_capable_to_concept_columns(semantic_relations_predicates)
-semantic_and_functional_relations_general_predicates = add_related_and_capable_to_synonyms_columns(semantic_and_functional_relations_general_predicates)
-spotted = semantic_and_functional_relations_general_predicates[semantic_and_functional_relations_general_predicates['related_to'] != semantic_and_functional_relations_general_predicates['related_to_with_synonyms']  ]
-semantic_and_functional_relations_general_predicates = add_related_and_capable_to_antonyms_columns(semantic_relations_general_predicates)
-
-
-# joblib.dump(semantic_and_functional_relations_general_predicates, 'semantic_and_functional_relations_general_predicates3.joblib')
-semantic_and_functional_relations_general_predicates = joblib.load('semantic_and_functional_relations_general_predicates3.joblib')
+if __name__ == "__main__":
+    main()

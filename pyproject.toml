@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "thesis-improvement"
+version = "2.0.0"
+description = "Processes Visual Genome scene graphs by aligning concepts with ConceptNet and WordNet"
+requires-python = ">=3.9"
+dynamic = ["dependencies"]
+
+[project.scripts]
+process-alignment = "scripts.process_alignment:main"
+process-flattening = "scripts.process_flattening:main"
+process-similarities-generation = "scripts.process_similarities_generation:main"
+process-hierarchies-generation = "scripts.process_hierarchies_generation:main"
+process-triples-generations = "scripts.process_triples_generations:main"
+process-pd-pr-nd-nr-generations = "scripts.process_PD_PR_ND_NR_generations:main"
+process-fol-axioms = "scripts.process_fol_axioms:main"
+process-statistics-pass1 = "scripts.process_statistics_pass1:main"
+process-conceptnet-data = "scripts.process_conceptnet_data:main"
+process-statistics-pass2 = "scripts.process_statistics_pass2:main"
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[tool.setuptools.packages.find]
+include = ["src", "src.*", "scripts", "scripts.*"]

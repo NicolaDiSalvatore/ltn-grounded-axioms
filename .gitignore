@@ -2,3 +2,20 @@
 data
 notes.txt
 process_statistics_poass2_plots
+outputs
+
+# Runtime / generated artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.coverage
+.pytest_cache/
+.pipeline.lock
+.pipeline_state.json
+logs/
+checkpoints/
+assertions.db
+*.joblib
+
+# Stray Windows-reserved filename
+nul

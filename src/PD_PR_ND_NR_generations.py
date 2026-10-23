@@ -52,8 +52,15 @@ def load_numberbatch(file_path):
     :return: dictionary where key is a concept and the value is its vector embeddings
     """
     embeddings = joblib.load(file_path)
-    english_embeddings = {key: value for key, value in embeddings.items() if key.startswith('/c/en/')}
-    return english_embeddings
+
+    sample_key = next(iter(embeddings), None)
+    if sample_key is not None and not sample_key.startswith('/c/'):
+        result = {}
+        for key, value in embeddings.items():
+            result[f'/c/en/{key}'] = value
+    else:
+        result = {key: value for key, value in embeddings.items() if key.startswith('/c/en/')}
+    return result
 
 
 
@@ -131,9 +138,7 @@ def filter_hypernyms_list(hypernyms_list, general_hypernyms_list):
     :param general_hypernyms_list: list of general hypernyms.
     :return: the intersection between the two lists.
     """
-    filtered_strings = [s for s in hypernyms_list if s in general_hypernyms_list]
-    print("Size of the list:", len(filtered_strings))
-    return filtered_strings
+    return [s for s in hypernyms_list if s in general_hypernyms_list]
 
 
 def apply_thresholds(concept_list, percentile = 90):

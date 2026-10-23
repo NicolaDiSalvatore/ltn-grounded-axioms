@@ -1,9 +1,14 @@
+import logging
+import re
+
 import pandas as pd
 from itertools import combinations
 import joblib
 from sklearn.metrics.pairwise import cosine_similarity
 import numpy as np
 from scipy.spatial.distance import cosine
+
+logger = logging.getLogger(__name__)
 
 
 
@@ -15,8 +20,14 @@ def load_numberbatch(file_path):
     """
     embeddings = joblib.load(file_path)
 
-    english_embeddings = {key: value for key, value in embeddings.items() if key.startswith('/c/en/')}
-    return english_embeddings
+    sample_key = next(iter(embeddings), None)
+    if sample_key is not None and not sample_key.startswith('/c/'):
+        result = {}
+        for key, value in embeddings.items():
+            result[f'/c/en/{key}'] = value
+    else:
+        result = {key: value for key, value in embeddings.items() if key.startswith('/c/en/')}
+    return result
 
 
 
@@ -46,7 +57,7 @@ def generate_equivalence_fol_axioms_for_predicates(df, embeddings_dict, threshol
             continue
         subject_embedding = embeddings_dict[row['concept']].reshape(1, -1)
 
-        print(f"Processing subject: {subject}")
+        logger.debug("Processing subject: %s", subject)
 
         valid_synonyms = []
         for synonym in row['extended_synonyms']:
@@ -103,10 +114,8 @@ def generate_equivalence_fol_axioms_for_objects_and_attributes(df, embeddings_di
             continue
         subject_embedding = embeddings_dict[row['concept']].reshape(1, -1)
 
-        print(f"Processing subject: {subject}")
-        if row['concept'] not in embeddings_dict:
-            print(f"Embedding for subject '{subject}' not found.")
-        
+        logger.debug("Processing subject: %s", subject)
+
         # Filter synonyms that are present in the 'concept' column, not in hypernyms, and have high similarity
         valid_synonyms = []
         for synonym in synonyms:
@@ -141,7 +150,7 @@ def generate_equivalence_fol_axioms_for_objects_and_attributes(df, embeddings_di
 
 
 
-def generate_negative_axioms(df, embeddings_dict, similarity_threshold=0):
+def generate_negative_axioms(df, embeddings_dict, similarity_threshold=0, batch_size=1000):
     """
     Generate mutually exclusive (negative) first-order logic axioms between pairs of concepts.
 
@@ -152,49 +161,66 @@ def generate_negative_axioms(df, embeddings_dict, similarity_threshold=0):
     :param df (pd.DataFrame): A DataFrame with columns 'concept' and 'Hypernyms'.
     :param embeddings_dict (dict): Dictionary mapping each concept to its embedding.
     :param similarity_threshold (float): Maximum cosine similarity allowed for negative axioms.
+    :param batch_size (int): Number of rows to process per batch (controls memory usage).
     :return: pd.DataFrame: A DataFrame containing unique mutually exclusive axioms as FOL statements.
     """
+    logger.info("Starting negative axiom generation for %d concepts", len(df))
+
+    # Pre-filter to only concepts with embeddings
+    mask = df['concept'].isin(embeddings_dict)
+    df_filtered = df[mask].reset_index(drop=True)
+    n = len(df_filtered)
+
+    logger.info("Concepts with embeddings: %d (filtered from %d total)", n, len(df))
+
+    if n == 0:
+        return pd.DataFrame({'unique_axioms': []})
+
+    concepts = df_filtered['concept'].tolist()
+    hypernym_sets = [set(h) if isinstance(h, list) else set() for h in df_filtered['Hypernyms']]
+
+    # Build embedding matrix aligned with filtered DataFrame rows
+    embedding_matrix = np.array([embeddings_dict[c] for c in concepts], dtype=np.float32)
 
     unique_axioms_set = set()
 
-    # Iterate over each unique pair of concepts
-    for i in range(len(df)):
-        class_name1 = df.loc[i, 'concept']
-        hypernyms1 = set(df.loc[i, 'Hypernyms'])
+    for batch_start in range(0, n, batch_size):
+        batch_end = min(batch_start + batch_size, n)
+        logger.info("Processing batch rows [%d:%d] / %d", batch_start, batch_end, n)
 
-        # Ensure class_name1 has an embedding
-        if class_name1 not in embeddings_dict:
-            continue
+        batch_embeddings = embedding_matrix[batch_start:batch_end]
+        sim_batch = cosine_similarity(batch_embeddings, embedding_matrix)
 
-        for j in range(i + 1, len(df)):
-            class_name2 = df.loc[j, 'concept']
-            hypernyms2 = set(df.loc[j, 'Hypernyms'])
-
-            # Ensure class_name2 has an embedding
-            if class_name2 not in embeddings_dict:
+        batch_actual = batch_end - batch_start
+        for local_i in range(batch_actual):
+            global_i = batch_start + local_i
+            if global_i + 1 >= n:
                 continue
 
-            # Calculate cosine similarity between embeddings
-            embedding1 = embeddings_dict[class_name1]
-            embedding2 = embeddings_dict[class_name2]
-            similarity = 1 - cosine(embedding1, embedding2)
+            class_name1 = concepts[global_i]
+            hypernyms1 = hypernym_sets[global_i]
 
-            # Check if class_name1 is not in hypernyms of class_name2 and vice versa
-            # and if the similarity is below the threshold add the FOL statement to the set to ensure uniqueness
-            if class_name1 not in hypernyms2 and class_name2 not in hypernyms1 and similarity < similarity_threshold:
-                fol_statement = f"∀x (¬{class_name1}(x) ∨ ¬{class_name2}(x))"
+            sim_row = sim_batch[local_i, global_i + 1:]
+            candidates = np.where(sim_row < similarity_threshold)[0] + (global_i + 1)
 
+            if len(candidates) == 0:
+                continue
 
-                unique_axioms_set.add(fol_statement)
+            for j in candidates:
+                class_name2 = concepts[j]
+                if class_name1 not in hypernym_sets[j] and class_name2 not in hypernyms1:
+                    fol_statement = f"∀x (¬{class_name1}(x) ∨ ¬{class_name2}(x))"
+                    unique_axioms_set.add(fol_statement)
 
-    # Convert the unique axioms set to a DataFrame with a single column
+        logger.info("Batch done, unique axioms so far: %d", len(unique_axioms_set))
+
     result_df = pd.DataFrame({'unique_axioms': list(unique_axioms_set)})
-
+    logger.info("Generated %d unique negative axioms", len(result_df))
     return result_df
 
 
 
-def generate_negative_axioms_with_objects_and_attributes(df, embeddings_dict, similarity_threshold=0):
+def generate_negative_axioms_with_objects_and_attributes(df, embeddings_dict, similarity_threshold=0, batch_size=1000):
     """
     Generate mutually exclusive (negative) first-order logic axioms between objects and attributes.
 
@@ -205,38 +231,59 @@ def generate_negative_axioms_with_objects_and_attributes(df, embeddings_dict, si
     :param df (pd.DataFrame): A DataFrame with columns 'concept' and 'Hypernyms'.
     :param embeddings_dict (dict): Dictionary mapping each concept to its embedding.
     :param similarity_threshold (float): Maximum cosine similarity allowed for negative axioms.
+    :param batch_size (int): Number of rows to process per batch (controls memory usage).
     :return: pd.DataFrame: A DataFrame containing unique mutually exclusive axioms as FOL statements.
     """
+    logger.info("Starting negative axiom generation (objects & attributes) for %d concepts", len(df))
+
+    mask = df['concept'].isin(embeddings_dict)
+    df_filtered = df[mask].reset_index(drop=True)
+    n = len(df_filtered)
+
+    logger.info("Concepts with embeddings: %d (filtered from %d total)", n, len(df))
+
+    if n == 0:
+        return pd.DataFrame({'unique_axioms': []})
+
+    concepts = df_filtered['concept'].tolist()
+    hypernym_sets = [set(h) if isinstance(h, list) else set() for h in df_filtered['Hypernyms']]
+
+    embedding_matrix = np.array([embeddings_dict[c] for c in concepts], dtype=np.float32)
 
     unique_axioms_set = set()
 
-    for i in range(len(df)):
-        class_name1 = df.loc[i, 'concept']
-        hypernyms1 = set(df.loc[i, 'Hypernyms'])
+    for batch_start in range(0, n, batch_size):
+        batch_end = min(batch_start + batch_size, n)
+        logger.info("Processing batch rows [%d:%d] / %d", batch_start, batch_end, n)
 
-        if class_name1 not in embeddings_dict:
-            continue
+        batch_embeddings = embedding_matrix[batch_start:batch_end]
+        sim_batch = cosine_similarity(batch_embeddings, embedding_matrix)
 
-        for j in range(i + 1, len(df)):
-            class_name2 = df.loc[j, 'concept']
-            hypernyms2 = set(df.loc[j, 'Hypernyms'])
-
-            if class_name2 not in embeddings_dict:
+        batch_actual = batch_end - batch_start
+        for local_i in range(batch_actual):
+            global_i = batch_start + local_i
+            if global_i + 1 >= n:
                 continue
 
-            embedding1 = embeddings_dict[class_name1]
-            embedding2 = embeddings_dict[class_name2]
-            similarity = 1 - cosine(embedding1, embedding2)
+            class_name1 = concepts[global_i]
+            hypernyms1 = hypernym_sets[global_i]
 
-            # Check if class_name1 is not in hypernyms of class_name2 and vice versa
-            # and if the similarity is below the threshold add the FOL statement to the set to ensure uniqueness
-            if class_name1 not in hypernyms2 and class_name2 not in hypernyms1 and similarity < similarity_threshold:
-                fol_statement = f"∀x (¬{class_name1}(x) ∨ ¬{class_name2}(x))"
+            sim_row = sim_batch[local_i, global_i + 1:]
+            candidates = np.where(sim_row < similarity_threshold)[0] + (global_i + 1)
 
-                unique_axioms_set.add(fol_statement)
+            if len(candidates) == 0:
+                continue
+
+            for j in candidates:
+                class_name2 = concepts[j]
+                if class_name1 not in hypernym_sets[j] and class_name2 not in hypernyms1:
+                    fol_statement = f"∀x (¬{class_name1}(x) ∨ ¬{class_name2}(x))"
+                    unique_axioms_set.add(fol_statement)
+
+        logger.info("Batch done, unique axioms so far: %d", len(unique_axioms_set))
 
     result_df = pd.DataFrame({'unique_axioms': list(unique_axioms_set)})
-
+    logger.info("Generated %d unique negative axioms (objects & attributes)", len(result_df))
     return result_df
 
 
@@ -256,6 +303,8 @@ def generate_negative_axioms_with_predicates_antonyms(df, embeddings_dict, simil
     """
 
     unique_axioms_set = set()
+
+    df = df.reset_index(drop=True)
 
     for i in range(len(df)):
         class_name1 = df.loc[i, 'concept']
@@ -301,6 +350,8 @@ def generate_negative_axioms_with_predicates(df, embeddings_dict, similarity_thr
     """
 
     unique_axioms_set = set()
+
+    df = df.reset_index(drop=True)
 
     for i in range(len(df)):
         class_name1 = df.loc[i, 'concept']
@@ -361,14 +412,17 @@ def generate_hypernyms_fol_axioms(df, admissible_hypernyms, left_side_axioms_col
     return result_df
 
 
-def generate_positive_domain_fol_axioms(df, column_name, rhs_predicates_counts=4):
+def _generate_domain_range_fol_axioms(df, column_name, joiner, negate, var, rhs_predicates_counts=4):
     """
-    Generates a DataFrame with positive domain FOL axioms based on 'concept' and the given column_name column.
+    Shared helper for positive/negative domain/range FOL axiom generation.
 
-    :param df (pd.DataFrame): DataFrame with 'concept' and the specified column containing hypernyms.
-    :param column_name (str): The column name with hypernym lists or comma-separated strings.
-    :param rhs_predicates_counts (int): Number of hypernyms to use in the axiom.
-    :return: pd.DataFrame: DataFrame with 'concept', 'has_axiom', and 'axiom' columns.
+    :param df: DataFrame with 'concept' and the specified column.
+    :param column_name: Column containing hypernym lists or comma-separated strings.
+    :param joiner: " ∨ " for positive, " ∧ " for negative.
+    :param negate: True to prefix each hypernym with "¬ ", False otherwise.
+    :param var: "x" for domain, "y" for range.
+    :param rhs_predicates_counts: Max hypernyms per axiom.
+    :return: DataFrame with 'concept', 'has_axiom', 'axiom'.
     """
     concepts = []
     has_axiom_flags = []
@@ -386,7 +440,8 @@ def generate_positive_domain_fol_axioms(df, column_name, rhs_predicates_counts=4
             hypernyms_list = []
 
         if hypernyms_list:
-            axiom = f"{concept}(x, y) → " + " ∨ ".join([f"{hyp}(x)" for hyp in hypernyms_list])
+            parts = [f"{'¬ ' if negate else ''}{hyp}({var})" for hyp in hypernyms_list]
+            axiom = f"{concept}(x, y) → " + joiner.join(parts)
             has_axiom = True
         else:
             axiom = None
@@ -396,147 +451,27 @@ def generate_positive_domain_fol_axioms(df, column_name, rhs_predicates_counts=4
         has_axiom_flags.append(has_axiom)
         axioms.append(axiom)
 
-    result_df = pd.DataFrame({
-        'concept': concepts,
-        'has_axiom': has_axiom_flags,
-        'axiom': axioms
-    })
+    return pd.DataFrame({'concept': concepts, 'has_axiom': has_axiom_flags, 'axiom': axioms})
 
-    return result_df
+
+def generate_positive_domain_fol_axioms(df, column_name, rhs_predicates_counts=4):
+    """pred(x, y) → hyp₁(x) ∨ hyp₂(x) ∨ ..."""
+    return _generate_domain_range_fol_axioms(df, column_name, " ∨ ", False, "x", rhs_predicates_counts)
 
 
 def generate_positive_range_fol_axioms(df, column_name, rhs_predicates_counts=4):
-    """
-    Generates a DataFrame with positive range FOL axioms based on 'concept' and the given column_name column.
-
-    :param df (pd.DataFrame): DataFrame with 'concept' and the specified column containing hypernyms.
-    :param column_name (str): The column name with hypernym lists or comma-separated strings.
-    :param rhs_predicates_counts (int): Number of hypernyms to use in the axiom.
-    :return: pd.DataFrame: DataFrame with 'concept', 'has_axiom', and 'axiom' columns.
-    """
-    concepts = []
-    has_axiom_flags = []
-    axioms = []
-
-    for _, row in df.iterrows():
-        concept = row['concept']
-        hypernyms = row[column_name]
-
-        if isinstance(hypernyms, list):
-            hypernyms_list = hypernyms[:rhs_predicates_counts]
-        elif isinstance(hypernyms, str):
-            hypernyms_list = hypernyms.split(", ")[:rhs_predicates_counts]
-        else:
-            hypernyms_list = []
-
-        if hypernyms_list:
-            axiom = f"{concept}(x, y) → " + " ∨ ".join([f"{hyp}(y)" for hyp in hypernyms_list])
-            has_axiom = True
-        else:
-            axiom = None
-            has_axiom = False
-
-        concepts.append(concept)
-        has_axiom_flags.append(has_axiom)
-        axioms.append(axiom)
-
-    result_df = pd.DataFrame({
-        'concept': concepts,
-        'has_axiom': has_axiom_flags,
-        'axiom': axioms
-    })
-
-    return result_df
+    """pred(x, y) → hyp₁(y) ∨ hyp₂(y) ∨ ..."""
+    return _generate_domain_range_fol_axioms(df, column_name, " ∨ ", False, "y", rhs_predicates_counts)
 
 
 def generate_negative_domain_fol_axioms(df, column_name, rhs_predicates_counts=4):
-    """
-    Generates a DataFrame with negative domain FOL axioms based on 'concept' and the given column_name column.
-
-    :param df (pd.DataFrame): DataFrame with 'concept' and the specified column containing hypernyms.
-    :param column_name (str): The column name with hypernym lists or comma-separated strings.
-    :param rhs_predicates_counts (int): Number of hypernyms to use in the axiom.
-    :return: pd.DataFrame: DataFrame with 'concept', 'has_axiom', and 'axiom' columns.
-    """
-    concepts = []
-    has_axiom_flags = []
-    axioms = []
-
-    for _, row in df.iterrows():
-        concept = row['concept']
-        hypernyms = row[column_name]
-
-        if isinstance(hypernyms, list):
-            hypernyms_list = hypernyms[:rhs_predicates_counts]
-        elif isinstance(hypernyms, str):
-            hypernyms_list = hypernyms.split(", ")[:rhs_predicates_counts]
-        else:
-            hypernyms_list = []
-
-        if hypernyms_list:
-            axiom = f"{concept}(x, y) → " + " ∧ ".join([f"¬ {hyp}(x)" for hyp in hypernyms_list])
-            has_axiom = True
-        else:
-            axiom = None
-            has_axiom = False
-
-        concepts.append(concept)
-        has_axiom_flags.append(has_axiom)
-        axioms.append(axiom)
-
-    result_df = pd.DataFrame({
-        'concept': concepts,
-        'has_axiom': has_axiom_flags,
-        'axiom': axioms
-    })
-
-    return result_df
-
+    """pred(x, y) → ¬hyp₁(x) ∧ ¬hyp₂(x) ∧ ..."""
+    return _generate_domain_range_fol_axioms(df, column_name, " ∧ ", True, "x", rhs_predicates_counts)
 
 
 def generate_negative_range_fol_axioms(df, column_name, rhs_predicates_counts=4):
-    """
-    Generates a DataFrame with negative range FOL axioms based on 'concept' and the given column_name column,
-    handling both list and string types in column_name.
-
-    :param df (pd.DataFrame): DataFrame with 'concept' and the specified column containing hypernyms.
-    :param column_name (str): The column name with hypernym lists or comma-separated strings.
-    :param rhs_predicates_counts (int): Number of hypernyms to use in the axiom.
-    :return: pd.DataFrame: DataFrame with 'concept', 'has_axiom', and 'axiom' columns.
-    """
-    concepts = []
-    has_axiom_flags = []
-    axioms = []
-
-    for _, row in df.iterrows():
-        concept = row['concept']
-        hypernyms = row[column_name]
-
-        if isinstance(hypernyms, list):
-            hypernyms_list = hypernyms[:rhs_predicates_counts]
-        elif isinstance(hypernyms, str):
-            hypernyms_list = hypernyms.split(", ")[:rhs_predicates_counts]
-        else:
-            hypernyms_list = []
-
-        if hypernyms_list:
-            axiom = f"{concept}(x, y) → " + " ∧ ".join([f"¬ {hyp}(y)" for hyp in hypernyms_list])
-            has_axiom = True
-        else:
-            axiom = None
-            has_axiom = False
-
-        concepts.append(concept)
-        has_axiom_flags.append(has_axiom)
-        axioms.append(axiom)
-
-    result_df = pd.DataFrame({
-        'concept': concepts,
-        'has_axiom': has_axiom_flags,
-        'axiom': axioms
-    })
-
-    return result_df
+    """pred(x, y) → ¬hyp₁(y) ∧ ¬hyp₂(y) ∧ ..."""
+    return _generate_domain_range_fol_axioms(df, column_name, " ∧ ", True, "y", rhs_predicates_counts)
 
 
 
@@ -558,10 +493,29 @@ def generate_hypernyms_fol_axioms_extended(df, axiom_list, axioms_with_hypernyms
     if admissible_hypernyms is None:
         admissible_hypernyms = []
 
+    df = df.dropna(subset=[left_side_axioms_column])
+
     concepts = []
     axioms_list = []
     axioms_with_hypernyms = []
     matching_axioms_count = []
+
+    if axiom_list:
+        all_relevant_names = set()
+        for _, row in df.iterrows():
+            all_relevant_names.add(get_concept_name(row[left_side_axioms_column]))
+            hypernyms = row[right_side_axioms_column]
+            if isinstance(hypernyms, list):
+                for hyp in hypernyms:
+                    all_relevant_names.add(get_concept_name(hyp))
+
+        name_to_axioms = {name: [] for name in all_relevant_names}
+        token_pattern = re.compile(r'\w+')
+        for axiom_str in axiom_list:
+            tokens = set(token_pattern.findall(axiom_str))
+            found = tokens & all_relevant_names
+            for name in found:
+                name_to_axioms[name].append(axiom_str)
 
     for _, row in df.iterrows():
         concept = row[left_side_axioms_column]
@@ -576,9 +530,19 @@ def generate_hypernyms_fol_axioms_extended(df, axiom_list, axioms_with_hypernyms
                     axiom = f"{concept}(z) → {hypernym}(z)"
                     axioms.append(axiom)
 
-            for axiom_str in axiom_list:
-                if any(get_concept_name(hyp) in axiom_str for hyp in hypernyms) or get_concept_name(concept) in axiom_str:
-                    matching_axioms.append(axiom_str)
+            if axiom_list:
+                seen = set()
+                concept_name = get_concept_name(concept)
+                for ax in name_to_axioms.get(concept_name, []):
+                    if ax not in seen:
+                        seen.add(ax)
+                        matching_axioms.append(ax)
+                for hyp in hypernyms:
+                    hyp_name = get_concept_name(hyp)
+                    for ax in name_to_axioms.get(hyp_name, []):
+                        if ax not in seen:
+                            seen.add(ax)
+                            matching_axioms.append(ax)
 
         concepts.append(concept)
         axioms_list.append(axioms)
@@ -592,6 +556,8 @@ def generate_hypernyms_fol_axioms_extended(df, axiom_list, axioms_with_hypernyms
         'matching_' + axioms_with_hypernyms_column_name + '_count': matching_axioms_count
     })
 
+    df[left_side_axioms_column] = df[left_side_axioms_column].astype(str)
+    result_df[left_side_axioms_column] = result_df[left_side_axioms_column].astype(str)
     df_merged = df.merge(result_df, left_on=left_side_axioms_column, right_on=left_side_axioms_column, how='left')
 
     return df_merged
@@ -609,6 +575,8 @@ def check_negative_fol_axioms_for_predicates(df, axiom_list, axioms_with_concept
                       where each row has a concept, a list of matching axioms from the input axiom_list,
                       and the count of matching axioms.
     """
+
+    df = df.dropna(subset=[left_side_axioms_column])
 
     concepts = []
     axioms_with_concepts = []
@@ -636,6 +604,8 @@ def check_negative_fol_axioms_for_predicates(df, axiom_list, axioms_with_concept
     })
 
 
+    df[left_side_axioms_column] = df[left_side_axioms_column].astype(str)
+    result_df[left_side_axioms_column] = result_df[left_side_axioms_column].astype(str)
     df_merged = df.merge(result_df, on=left_side_axioms_column, how='left')
 
     return df_merged
@@ -654,6 +624,8 @@ def check_equivalence_fol_axioms_for_predicates(df, axiom_list, axioms_with_conc
                       where each row has a concept, a list of matching equivalence axioms from the input axiom_list,
                       and the count of matching axioms.
     """
+
+    df = df.dropna(subset=[left_side_axioms_column])
 
     concepts = []
     axioms_with_concepts = []
@@ -678,6 +650,8 @@ def check_equivalence_fol_axioms_for_predicates(df, axiom_list, axioms_with_conc
         'matching_' + axioms_with_concepts_column_name + '_count': matching_axioms_count
     })
 
+    df[left_side_axioms_column] = df[left_side_axioms_column].astype(str)
+    result_df[left_side_axioms_column] = result_df[left_side_axioms_column].astype(str)
     df_merged = df.merge(result_df, on=left_side_axioms_column, how='left')
 
     return df_merged
