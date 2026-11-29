@@ -1,5 +1,5 @@
 """
-Pipeline orchestrator for Thesis Improvement 2.0.
+Pipeline orchestrator for Grounded Axioms for Logic Tensor Networks (ltn-grounded-axioms).
 
 Usage:
     python run_pipeline.py                          # Full pipeline

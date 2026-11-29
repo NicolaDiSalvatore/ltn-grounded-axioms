@@ -99,7 +99,9 @@ def load_pipeline_artefacts():
         artefacts["satisfaction_scores"] = scores
 
     # LTN checkpoint info
-    ckpt_path = CHECKPOINT_DIR / "ltn_best.pt"
+    # The retrained domain/range model (LTN_RUN_NAME=dr), else an unnamed run.
+    ckpt_path = next((p for p in (CHECKPOINT_DIR / "ltn_best_dr.pt", CHECKPOINT_DIR / "ltn_best.pt")
+                      if p.exists()), CHECKPOINT_DIR / "ltn_best.pt")
     if ckpt_path.exists():
         import torch
         from scripts.train_ltn import build_model_from_checkpoint

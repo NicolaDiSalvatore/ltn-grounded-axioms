@@ -1,8 +1,29 @@
-# Thesis Improvement 2.0
+# Grounded Axioms for Logic Tensor Networks
+
+![Python](https://img.shields.io/badge/python-%E2%89%A53.9-blue)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+![Tests: pytest](https://img.shields.io/badge/tests-pytest-informational)
 
 **Neuro-symbolic validation of a knowledge graph.** The pipeline turns Visual Genome (VG), ConceptNet and WordNet into **first-order logic (FOL) axioms**, trains a **Logic Tensor Network (LTN)** on them, and tests on held-out data whether the network learned something from the axioms that it would not learn from the facts alone.
 
-All trained axioms come from the rule-based pipeline; LLM-proposed axioms are only verified, not trained on (finding 5).
+All trained axioms come from the rule-based pipeline; LLM-proposed axioms are only verified, not trained on (see [Results](#results), finding 5).
+
+**Origin.** This project extends my MSc thesis, [*Integrating Knowledge Graphs With Logic Tensor Networks*](https://webthesis.biblio.polito.it/33407/) (Politecnico di Torino, MSc in Mathematical Engineering, 2024; supervisor: Lia Morra; code, PDF and slides in the [thesis repository](https://github.com/NicolaDiSalvatore/integrating-knowledge-graphs-with-logic-tensor-networks)). The thesis aligned Visual Genome with ConceptNet and used ConceptNet relations and Numberbatch embeddings to generate FOL constraints for scene graph generation with an LTN. This repository rebuilds that pipeline and asks whether the axioms help at all: shared train/validation/test splits, held-out concepts, facts-only twins, embedding-cosine and LLM baselines, and a downstream relation-prediction task.
+
+## Contents
+
+- [Architecture](#architecture)
+- [Results](#results) · [The two final models](#the-two-final-models)
+- [Installation](#installation)
+- [Running](#running) · [Demo](#demo) · [Final configurations](#final-configurations) · [Experiments](#experiments) · [Main settings](#main-settings)
+- [Tests](#tests)
+- [Repository](#repository)
+- [Limitations](#limitations)
+- [Future work](#future-work)
+- [Credits and references](#credits-and-references)
+- [Citation](#citation)
+- [Contributing](#contributing)
+- [License](#license)
 
 ---
 
@@ -75,6 +96,21 @@ Scores are ROC-AUC on held-out data (0.5 = chance, 1 = perfect), mean of three t
 
 **In one sentence:** automatically built axioms give the network knowledge of which kinds of things play which role in real images, knowledge that facts alone, embedding similarity and an LLM do not provide; they do not help plain taxonomy, and co-occurrence counts remain the stronger practical predictor.
 
+### The two final models
+
+Because taxonomy and roles pull against each other (finding 2), no single model is best at both, so the project keeps two. They share the architecture, features (`LTN_ENTITY_FEATURES=both`), class negatives, facts and step-8 axioms; they differ only in whether the ~19k extra IsA axioms are added to training.
+
+| | Domain/range model | Membership model |
+|---|---|---|
+| Answers | "Can *X* do *R* to *Y*?" (`ride(man, horse)`, `person(x)` as the subject of `wear`) | "Is *X* a *C*?" (`dog(puppy)`) |
+| Use it for | Roles, relation plausibility, predicate ranking | Taxonomy, class membership |
+| Training | Step-8 axioms + facts | The same, **plus** the extra train-only IsA axioms (`LTN_EXTRA_TRAIN_AXIOMS=all`, `LTN_EXTRA_AXIOM_TYPES=IsA`), fed in at 113 per training step (`LTN_EXTRA_AXIOM_BATCH`) on top of the usual batch |
+| Domain / range AUC | **0.844 / 0.810** | 0.708 / 0.650 |
+| Membership AUC | 0.808 | **0.912** |
+| Thesis checkpoint (demo fallback, experiments) | `data/evaluation/f5_both_seeds_2026-11-22/checkpoints/ltn_best_pos_neg_s42.pt` | `data/evaluation/axiom_type_filter_2026-11-24/checkpoints/ltn_best_pos_neg_isa.pt` |
+
+Each model also has a **facts-only twin** (`*_noax*` checkpoints): the same network and facts with the axiom loss switched off (`LTN_AXIOM_WEIGHT=0`). Comparing a model with its twin measures what the axioms themselves contribute; the demo shows both side by side. The checkpoint paths are set in `scripts/export_demo_assets.py` and `scripts/predicate_ranking.py`.
+
 ---
 
 ## Installation
@@ -131,17 +167,31 @@ A Gradio app over the two final models and their facts-only twins: **Roles** (ca
 
 ### Final configurations
 
+Retrains the [two final models](#the-two-final-models). Each run sets `LTN_RUN_NAME`, so its checkpoint (`checkpoints/ltn_best_<name>.pt`) and evaluation (`data/evaluation/<name>/`) don't overwrite the other's.
+
 ```bash
 # Domain/range model
-set LTN_ENTITY_FEATURES=both
-set LTN_CLASS_NEGATIVES=on
+LTN_RUN_NAME=dr LTN_ENTITY_FEATURES=both LTN_CLASS_NEGATIVES=on \
+  python run_pipeline.py --steps 11-12
+
+# Membership model: the same, plus the extra IsA axioms
+LTN_RUN_NAME=membership LTN_ENTITY_FEATURES=both LTN_CLASS_NEGATIVES=on \
+LTN_EXTRA_TRAIN_AXIOMS=all LTN_EXTRA_AXIOM_TYPES=IsA LTN_EXTRA_AXIOM_BATCH=113 \
+  python run_pipeline.py --steps 11-12
+```
+
+```powershell
+# PowerShell (variables stay set for the session; open a new one between models or reset them)
+$env:LTN_RUN_NAME="dr"; $env:LTN_ENTITY_FEATURES="both"; $env:LTN_CLASS_NEGATIVES="on"
 python run_pipeline.py --steps 11-12
 
-# Membership model: the same, plus
-set LTN_EXTRA_TRAIN_AXIOMS=all
-set LTN_EXTRA_AXIOM_TYPES=IsA
-set LTN_EXTRA_AXIOM_BATCH=113
+$env:LTN_RUN_NAME="membership"; $env:LTN_EXTRA_TRAIN_AXIOMS="all"; $env:LTN_EXTRA_AXIOM_TYPES="IsA"; $env:LTN_EXTRA_AXIOM_BATCH="113"
+python run_pipeline.py --steps 11-12
 ```
+
+For each model's facts-only twin, add `LTN_AXIOM_WEIGHT=0` and use the run name `dr_noax` or `membership_noax`.
+
+The demo export (`scripts/export_demo_assets.py`) uses these four checkpoints (`checkpoints/ltn_best_{dr,dr_noax,membership,membership_noax}.pt`) when they exist. If one is missing, it falls back to that model's thesis checkpoint and prints which file it used. `scripts/demo.py` likewise prefers `ltn_best_dr.pt` over `ltn_best.pt`.
 
 ### Experiments
 
@@ -172,12 +222,22 @@ Every other option is documented where it is read: the top of `scripts/train_ltn
 
 ---
 
+## Tests
+
+```bash
+pip install -e ".[dev]"   # installs pytest
+pytest                    # whole suite
+pytest tests/test_splits.py -v   # a single module
+```
+
+The suite in `tests/` has one module per pipeline step (flattening, alignment, similarities, triples, hierarchies, domain/range, FOL axioms, statistics), plus tests for the shared splits, KG and axiom-quality filters, relational grounding, LTN training and evaluation, the LLM judge and LLM axioms, predicate ranking, and the demo.
+
 ## Repository
 
 - `src/`: library modules: alignment, hierarchies and KG filters (`kg_filters.py`), axiom generation and quality filters (`fol_axioms.py`, `axiom_quality.py`), shared splits (`splits.py`), VG relational facts (`relational_grounding.py`), embeddings and vision-language wrappers.
 - `scripts/`: pipeline steps and experiments.
-- `tests/`: pytest suite (`pytest`).
-- `old_src/`, `old_scripts/`: original thesis code, for reference only.
+- `tests/`: pytest suite (see [Tests](#tests)).
+- `old_src/`, `old_scripts/`: original [thesis](https://webthesis.biblio.polito.it/33407/) code, for reference only.
 
 ## Limitations
 
@@ -186,3 +246,61 @@ Every other option is documented where it is read: the top of `scripts/train_ltn
 - **Variance:** three training seeds and bootstrap intervals; held-out-concept results use one seed; variance over splits is not measured.
 - **Pretrained features:** bge vectors are not split-aware; comparisons with facts only and cosine use the same features and stay fair.
 - **ConceptNet 5.7 is unmaintained and noisy**; the filters remove most, not all, of the noise.
+
+## Future work
+
+- **Train on verified LLM axioms:** `LTN_DR_AXIOMS=llm_kept|llm_all|both` replaces or extends the thesis domain/range axioms with the LLM proposals; the runs comparing them are pending.
+- **Variance over splits** and more seeds for the held-out-concept results.
+- **Scene graph generation:** use the domain/range model as a plausibility prior on top of a visual relation detector, the original goal of the thesis.
+
+---
+
+## Credits and references
+
+**Author:** Nicola Di Salvatore ([GitHub](https://github.com/NicolaDiSalvatore)).
+
+**Original thesis:** N. Di Salvatore, [*Integrating Knowledge Graphs With Logic Tensor Networks*](https://webthesis.biblio.polito.it/33407/), MSc thesis, Politecnico di Torino, 2024. Supervisor: Lia Morra. License: CC BY-NC-ND 3.0. Code, PDF and slides: [GitHub](https://github.com/NicolaDiSalvatore/integrating-knowledge-graphs-with-logic-tensor-networks).
+
+**Data**
+- Visual Genome: Krishna et al., *Visual Genome: Connecting Language and Vision Using Crowdsourced Dense Image Annotations*, IJCV 2017. License: CC BY 4.0.
+- ConceptNet 5.7: Speer, Chin and Havasi, *ConceptNet 5.5: An Open Multilingual Graph of General Knowledge*, AAAI 2017. License: CC BY-SA 4.0.
+- WordNet: Miller, *WordNet: A Lexical Database for English*, CACM 1995 (via NLTK).
+
+**Methods and models**
+- Logic Tensor Networks: Badreddine, d'Avila Garcez, Serafini and Spranger, *Logic Tensor Networks*, Artificial Intelligence 2022; implementation: [LTNtorch](https://github.com/tommasocarraro/LTNtorch) (Carraro).
+- RotatE: Sun, Deng, Nie and Tang, *RotatE: Knowledge Graph Embedding by Relational Rotation in Complex Space*, ICLR 2019.
+- bge-small: BAAI, Xiao et al., *C-Pack: Packaged Resources To Advance General Chinese Embedding*, 2023.
+- SigLIP 2: Tschannen et al., *SigLIP 2: Multilingual Vision-Language Encoders*, 2025.
+- LLM baseline: OpenAI gpt-oss-120b, served through Groq.
+- Libraries: PyTorch, spaCy, NLTK, sentence-transformers, pandas, Gradio.
+
+## Citation
+
+For the method, cite the thesis; for this code and its results, cite the software as well. GitHub shows both through **Cite this repository** ([`CITATION.cff`](CITATION.cff)).
+
+```bibtex
+@mastersthesis{disalvatore2024integrating,
+  author = {Di Salvatore, Nicola},
+  title  = {Integrating Knowledge Graphs With Logic Tensor Networks},
+  school = {Politecnico di Torino},
+  type   = {{MSc} thesis},
+  year   = {2024},
+  url    = {https://webthesis.biblio.polito.it/id/eprint/33407}
+}
+
+@software{disalvatore2026ltngroundedaxioms,
+  author  = {Di Salvatore, Nicola},
+  title   = {Grounded Axioms for Logic Tensor Networks: Neuro-symbolic Validation of a Knowledge Graph},
+  year    = {2026},
+  license = {MIT},
+  url     = {https://github.com/NicolaDiSalvatore/ltn-grounded-axioms}
+}
+```
+
+## Contributing
+
+This is a thesis project and is not actively seeking contributions. Bug reports and questions are welcome as [GitHub issues](https://github.com/NicolaDiSalvatore/ltn-grounded-axioms/issues).
+
+## License
+
+The code is released under the [MIT License](LICENSE). The datasets keep their own licenses (Visual Genome: CC BY 4.0; ConceptNet: CC BY-SA 4.0), so derived data files must credit them.

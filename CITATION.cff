@@ -1,0 +1,41 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it, and the thesis it extends, as below."
+type: software
+title: "Grounded Axioms for Logic Tensor Networks: Neuro-symbolic Validation of a Knowledge Graph"
+authors:
+  - family-names: "Di Salvatore"
+    given-names: "Nicola"
+license: MIT
+repository-code: "https://github.com/NicolaDiSalvatore/ltn-grounded-axioms"
+date-released: "2026-11-29"
+keywords:
+  - logic tensor networks
+  - neuro-symbolic AI
+  - knowledge graphs
+  - first-order logic
+  - Visual Genome
+  - ConceptNet
+  - WordNet
+references:
+  - type: thesis
+    title: "Integrating Knowledge Graphs With Logic Tensor Networks"
+    authors:
+      - family-names: "Di Salvatore"
+        given-names: "Nicola"
+    thesis-type: "MSc thesis"
+    institution:
+      name: "Politecnico di Torino"
+    year: 2024
+    url: "https://webthesis.biblio.polito.it/id/eprint/33407"
+    repository-code: "https://github.com/NicolaDiSalvatore/integrating-knowledge-graphs-with-logic-tensor-networks"
+preferred-citation:
+  type: thesis
+  title: "Integrating Knowledge Graphs With Logic Tensor Networks"
+  authors:
+    - family-names: "Di Salvatore"
+      given-names: "Nicola"
+  thesis-type: "MSc thesis"
+  institution:
+    name: "Politecnico di Torino"
+  year: 2024
+  url: "https://webthesis.biblio.polito.it/id/eprint/33407"

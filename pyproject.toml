@@ -3,13 +3,17 @@ requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "thesis-improvement"
+name = "ltn-grounded-axioms"
 version = "2.0.0"
-description = "Processes Visual Genome scene graphs by aligning concepts with ConceptNet and WordNet"
+description = "Axioms built from Visual Genome, ConceptNet and WordNet, trained into a Logic Tensor Network and tested on held-out data"
 requires-python = ">=3.9"
 # Note: data/*.joblib were written with pandas>=2.3 / numpy 2 and cannot be
 # unpickled by older pandas/numpy versions.
 dynamic = ["dependencies"]
+
+[project.urls]
+Repository = "https://github.com/NicolaDiSalvatore/ltn-grounded-axioms"
+Thesis = "https://webthesis.biblio.polito.it/id/eprint/33407"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]

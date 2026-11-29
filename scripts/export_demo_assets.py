@@ -27,16 +27,29 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 EVAL = ROOT / "data" / "evaluation"
-MODELS = {  # key: (checkpoint, label)
-    "dr": (EVAL / "f5_both_seeds_2026-11-22/checkpoints/ltn_best_pos_neg_s42.pt",
+CKPT = ROOT / "checkpoints"
+# key: (checkpoint candidates, label). The first existing candidate is used:
+# a retrained model (README "Final configurations": LTN_RUN_NAME=dr,
+# dr_noax, membership, membership_noax) wins over the thesis checkpoint.
+MODELS = {
+    "dr": ([CKPT / "ltn_best_dr.pt",
+            EVAL / "f5_both_seeds_2026-11-22/checkpoints/ltn_best_pos_neg_s42.pt"],
            "Domain/range model (axioms)"),
-    "dr_facts": (EVAL / "f5_both_seeds_2026-11-22/checkpoints/ltn_best_pos_neg_noax_s42.pt",
+    "dr_facts": ([CKPT / "ltn_best_dr_noax.pt",
+                  EVAL / "f5_both_seeds_2026-11-22/checkpoints/ltn_best_pos_neg_noax_s42.pt"],
                  "Domain/range model, facts only"),
-    "isa": (EVAL / "axiom_type_filter_2026-11-24/checkpoints/ltn_best_pos_neg_isa.pt",
+    "isa": ([CKPT / "ltn_best_membership.pt",
+             EVAL / "axiom_type_filter_2026-11-24/checkpoints/ltn_best_pos_neg_isa.pt"],
             "Membership model (axioms + 19k IsA)"),
-    "isa_facts": (EVAL / "isa_seeds_2026-11-25/checkpoints/ltn_best_pos_neg_noax_s42.pt",
+    "isa_facts": ([CKPT / "ltn_best_membership_noax.pt",
+                   EVAL / "isa_seeds_2026-11-25/checkpoints/ltn_best_pos_neg_noax_s42.pt"],
                   "Membership model, facts only"),
 }
+
+
+def resolve_checkpoint(candidates):
+    """The first candidate that exists, or None."""
+    return next((p for p in candidates if p.exists()), None)
 LLM_RESULTS = EVAL / "llm_axioms" / "openai_gpt-oss-120b" / "results.json"
 RANKING = EVAL / "predicate_ranking" / "standard" / "results.json"
 CODE = ["scripts/__init__.py", "scripts/train_ltn.py", "scripts/predicate_ranking.py",
@@ -68,8 +81,10 @@ def main():
 
     out = Path(args.out)
     assets = out / "assets"
-    missing = [str(p) for p, _ in MODELS.values() if not p.exists()]
-    missing += [str(p) for p in (LLM_RESULTS, RANKING, RELATIONAL_FACTS_PATH) if not p.exists()]
+    models = {key: (resolve_checkpoint(cands), label) for key, (cands, label) in MODELS.items()}
+    missing = [" or ".join(str(p) for p in cands)
+               for key, (cands, _) in MODELS.items() if models[key][0] is None]
+    missing +=[str(p) for p in (LLM_RESULTS, RANKING, RELATIONAL_FACTS_PATH) if not p.exists()]
     if missing:
         sys.exit("Missing inputs:\n  " + "\n  ".join(missing))
     if out.exists():
@@ -88,7 +103,8 @@ def main():
 
     manifest = {"models": {}}
     pred_sets = []
-    for key, (path, label) in MODELS.items():
+    for key, (path, label) in models.items():
+        print(f"Model {key}: {path.relative_to(ROOT)}")
         shutil.copy2(path, assets / "checkpoints" / f"{key}.pt")
         ck = torch.load(path, map_location="cpu", weights_only=False)
         pred_sets.append(set(ck["pred_names"]))
