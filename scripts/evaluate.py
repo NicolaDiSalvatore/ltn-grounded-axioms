@@ -625,7 +625,8 @@ def relational_eval_set(facts, concept_split):
     return out, "facts mentioning held-out concepts (never trained on)"
 
 
-def run_relational_evaluation(model, untrained, axioms, entity_to_id, concept_split=False):
+def run_relational_evaluation(model, untrained, axioms, entity_to_id, concept_split=False,
+                              own_axioms=None):
     """
     Relational grounding on Visual Genome triples that were never trained on
     (see src/relational_grounding.py), three separate measurements:
@@ -642,6 +643,10 @@ def run_relational_evaluation(model, untrained, axioms, entity_to_id, concept_sp
                               implication R(s, o) → consequent on observed pairs.
     Each is reported for the trained and the untrained model, AUCs and means
     with 95% bootstrap confidence intervals.
+
+    `own_axioms` (LTN_DR_AXIOMS != thesis): the LLM domain/range axioms the
+    model was trained with; measurement 3 is then repeated with their classes
+    ("domain_range_own"), for the model and the cosine baseline.
     """
     from src import relational_grounding as rg
     from scripts.train_ltn import entity_id, RELATIONAL_FACTS_PATH
@@ -671,15 +676,15 @@ def run_relational_evaluation(model, untrained, axioms, entity_to_id, concept_sp
                          "auc_ci95": _auc_ci(pos, neg), "n_negative": len(neg)}
         return res
 
-    def domain_range(m):
-        true = domain_range_instance_scores(m, ev["positive"], axioms, entity_to_id)
+    def domain_range(m, axs=axioms):
+        true = domain_range_instance_scores(m, ev["positive"], axs, entity_to_id)
         res = {}
         for rel, side in (("PositiveDomain", "subject"), ("PositiveRange", "object")):
             res[rel] = {"consequent_mean_observed": _mean(true[rel]), "n_observed": len(true[rel])}
             for kind in NEG_KINDS:
                 corrupt = [n for n in ev["negative"]
                            if n.get("corruption") == side and rg.negative_kind_of(n) == kind]
-                neg = domain_range_instance_scores(m, corrupt, axioms, entity_to_id)[rel]
+                neg = domain_range_instance_scores(m, corrupt, axs, entity_to_id)[rel]
                 res[rel][kind] = {"consequent_mean_corrupted": _mean(neg),
                                   "auc_observed_vs_corrupted": _auc(true[rel], neg),
                                   "auc_ci95": _auc_ci(true[rel], neg), "n_corrupted": len(neg)}
@@ -699,6 +704,11 @@ def run_relational_evaluation(model, untrained, axioms, entity_to_id, concept_sp
     }
     if model.entity_embeddings is not None:
         out["cosine"] = {"domain_range": domain_range(EmbeddingCosineModel(model, entity_to_id))}
+    if own_axioms:
+        out["trained"]["domain_range_own"] = domain_range(model, own_axioms)
+        if "cosine" in out:
+            out["cosine"]["domain_range_own"] = domain_range(
+                EmbeddingCosineModel(model, entity_to_id), own_axioms)
     g, dr = out["trained"]["grounding"], out["trained"]["domain_range"]
     gu, dru = out["untrained"]["grounding"], out["untrained"]["domain_range"]
     t = Table(title=f"Relational grounding — {ev_name}: {out['n_eval_triples']:,} triples")
@@ -878,8 +888,9 @@ def run_axiom_satisfaction_analysis(axioms, entity_to_id=None):
     if concept_split:
         sat_summary["concept_test"] = concept_test_analysis(
             model, untrained, axioms, corrupted, per_axiom, entity_to_id)
-    sat_summary["relational"] = run_relational_evaluation(model, untrained, axioms, entity_to_id,
-                                                          concept_split=concept_split)
+    sat_summary["relational"] = run_relational_evaluation(
+        model, untrained, axioms, entity_to_id, concept_split=concept_split,
+        own_axioms=checkpoint.get("dr_train_axioms") or None)
     sat_summary["model"] = {
         "epoch": checkpoint.get("epoch"),
         "relational_facts": checkpoint.get("relational_facts", "none"),
@@ -890,6 +901,7 @@ def run_axiom_satisfaction_analysis(axioms, entity_to_id=None):
         "entity_features": checkpoint.get("entity_features", "kge"),
         "weight_decay": checkpoint.get("weight_decay", 0.0),
         "n_extra_train_axioms": checkpoint.get("n_extra_train_axioms", 0),
+        "dr_axioms": checkpoint.get("dr_axioms", "thesis"),
         "steps_per_epoch": checkpoint.get("steps_per_epoch"),
         "extra_axiom_batch": checkpoint.get("extra_axiom_batch", 0),
         "extra_axiom_types": checkpoint.get("extra_axiom_types"),
@@ -1088,6 +1100,15 @@ def build_report(all_results):
                 for kind in NEG_KINDS:
                     lines.append(f"  {'3. ' + r_ + ' AUC vs ' + kind:44s}"
                                  f"{ci(drc[r_][kind]['auc_observed_vs_corrupted'], drc[r_][kind]['auc_ci95']):>26s}")
+        own, own_c = rel["trained"].get("domain_range_own"), (rel.get("cosine") or {}).get("domain_range_own")
+        if own:
+            lines.append(f"  With the classes of the LLM axioms trained on (LTN_DR_AXIOMS={m.get('dr_axioms')}):")
+            for r_ in ("PositiveDomain", "PositiveRange"):
+                for kind in NEG_KINDS:
+                    c_ = own_c[r_][kind] if own_c else None
+                    lines.append(f"  {'3. ' + r_ + ' AUC vs ' + kind:44s}"
+                                 f"{ci(own[r_][kind]['auc_observed_vs_corrupted'], own[r_][kind]['auc_ci95']):>26s}"
+                                 + (f"   cosine {ci(c_['auc_observed_vs_corrupted'], c_['auc_ci95'])}" if c_ else ""))
         lines += ["  Negatives: sibling = same kind of concept never seen in that role",
                   "  (man rides cat), the hardest; role = any concept never seen in that",
                   "  role (no sibling available); random = any concept (man rides brie)."]

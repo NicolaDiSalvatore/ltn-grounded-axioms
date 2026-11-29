@@ -153,6 +153,7 @@ set LTN_EXTRA_AXIOM_BATCH=113
 | `LTN_CLASS_NEGATIVES` | `off` | Negative examples for class predicates |
 | `LTN_EXTRA_TRAIN_AXIOMS` / `_TYPES` / `LTN_EXTRA_AXIOM_BATCH` | 0 / all / 256 | Extra train-only axioms |
 | `LTN_AXIOM_WEIGHT` | 1 | 0 = facts-only baseline |
+| `LTN_DR_AXIOMS` | `thesis` | Domain/range train axioms: `thesis`, `llm_kept` (LLM classes that passed `llm_axioms.py`), `llm_all` (all LLM classes), `both` (thesis + `llm_kept`); test items unchanged |
 | `LTN_CONCEPT_SPLIT` | `off` | Hold out 10% of concepts entirely |
 | `LTN_SEED` / `LTN_SPLIT_SEED` | 42 / 42 | Training seed / split seed |
 | `LTN_EPOCHS`, `LTN_MAX_AXIOMS`, `LTN_BACKEND` | 100, 3000, `auto` | Epochs, axiom sample, LTNtorch or native |

@@ -162,6 +162,19 @@ EXTRA_AXIOM_TYPES = tuple(t.strip() for t in os.getenv("LTN_EXTRA_AXIOM_TYPES", 
 # the extra axioms come from their own stream and are cycled through over
 # several epochs (43k extras at 256 per step: one pass every ~24 epochs).
 EXTRA_AXIOM_BATCH = int(os.getenv("LTN_EXTRA_AXIOM_BATCH", str(AXIOM_BATCH)))
+# Round 5: source of the positive domain/range TRAIN axioms.
+#   thesis    the step-8 axioms (default)
+#   llm_kept  the LLM-proposed classes that passed every check of
+#             scripts/llm_axioms.py, instead of the thesis train ones
+#   llm_all   every LLM proposal mapped to a concept, unchecked, instead
+#   both      thesis train axioms plus llm_kept
+# Validation/test axioms, their controls and the relational facts stay the
+# thesis ones, so every mode is evaluated on the same items. See `llm_dr_axioms`.
+DR_AXIOMS = os.getenv("LTN_DR_AXIOMS", "thesis").strip().lower()
+DR_AXIOM_MODES = ("thesis", "llm_kept", "llm_all", "both")
+LLM_AXIOMS_FILE = Path(os.getenv(
+    "LTN_LLM_AXIOMS_FILE",
+    str(config.EVAL_DIR / "llm_axioms" / "openai_gpt-oss-120b" / "results.json")))
 TEST_FRACTION = float(os.getenv("LTN_TEST_FRACTION", "0.2"))
 # Share of the NON-test axioms held out as a validation split for checkpoint
 # selection (never trained on, never used as the final test).
@@ -563,6 +576,141 @@ def _axiom_key(ax):
             tuple(sorted(KGLTNModel._norm(o) for o in objs)))
 
 
+def _concept_pairs(ax):
+    """Unordered (subject, object) concept pairs of an axiom."""
+    from src import splits
+
+    cs = splits.axiom_concepts(ax)
+    return {frozenset((cs[0], o)) for o in cs[1:] if o != cs[0]} if cs else set()
+
+
+def _blocked_pairs(base_axioms):
+    """Concept pairs a train-only axiom must not state: those of validation /
+    test axioms (and held-out concepts) and of their corrupted controls."""
+    from src import splits
+    from scripts.evaluate import corrupt_axioms
+
+    blocked = splits.excluded_pairs(base_axioms)
+    held_ids = {a["axiom_id"] for a in base_axioms
+                if a.get("split") in ("val", "test", "concept_test")}
+    for c in corrupt_axioms(base_axioms):
+        if c["corrupted_from"] in held_ids:
+            blocked |= _concept_pairs(c)
+    return blocked
+
+
+DR_TYPES = {"subject": "PositiveDomain", "object": "PositiveRange"}
+
+
+def llm_dr_axioms(rows, base_axioms, mode, heldout_concepts=()):
+    """
+    Domain/range TRAIN axioms from the rows of scripts/llm_axioms.py
+    (results.json): one axiom per relation and side, r(x, y) → C1(x) ∨ … ∨ Ck(x)
+    (Range: of y), over the LLM classes (`term`) that
+      * pass every check (`keep_all`), for llm_kept / both, or are merely
+        mapped to a concept, for llm_all;
+      * are not a held-out concept and do not share a concept pair with a
+        validation/test axiom or one of their controls (as for the F6 extras);
+    and only for a relation and side that has no validation/test thesis
+    axiom, so the held-out domain/range axioms stay as unseen as in the thesis
+    run. Returns (axioms, {reason: count}).
+    """
+    norm = KGLTNModel._norm
+    if mode not in DR_AXIOM_MODES or mode == "thesis":
+        raise ValueError(f"LTN_DR_AXIOMS must be one of {', '.join(DR_AXIOM_MODES)}; "
+                         f"llm_dr_axioms needs an LLM mode, got {mode!r}")
+    held_sides = {(norm(a.get("subject", "")), a["relation_type"]) for a in base_axioms
+                  if a.get("relation_type") in DR_TYPES.values()
+                  and a.get("split") in ("val", "test", "concept_test")}
+    blocked = _blocked_pairs(base_axioms)
+    heldout = {norm(c) for c in heldout_concepts}
+    stats = Counter()
+    classes = {}
+    for r in rows:
+        stats["proposals"] += 1
+        term = r.get("term")
+        if not term:
+            stats["unmapped"] += 1
+            continue
+        if mode != "llm_all" and not r.get("keep_all"):
+            stats["rejected by the checks"] += 1
+            continue
+        rel, term, rtype = norm(r["rel"]), norm(term), DR_TYPES[r["side"]]
+        if (rel, rtype) in held_sides:
+            stats["relation side held out"] += 1
+            continue
+        if rel in heldout or term in heldout:
+            stats["held-out concept"] += 1
+            continue
+        if frozenset((rel, term)) in blocked:
+            stats["validation/test or control pair"] += 1
+            continue
+        objs = classes.setdefault((rel, rtype), [])
+        if term in objs or term == rel:
+            stats["duplicate"] += 1
+            continue
+        objs.append(term)
+    out = []
+    for i, ((rel, rtype), objs) in enumerate(sorted(classes.items())):
+        var = "x" if rtype == "PositiveDomain" else "y"
+        out.append({
+            "axiom_id": f"llm_dr_{i:05d}",
+            "ltn_formula": f"{rel}(x, y) → " + " ∨ ".join(f"{o}({var})" for o in objs),
+            "natural_language": _natural_language({"relation_type": rtype, "subject": rel,
+                                                   "objects": objs}),
+            "source": f"llm_{mode}", "source_file": str(LLM_AXIOMS_FILE.name),
+            "validation_status": "valid", "confidence": 0.85,
+            "relation_type": rtype, "subject": rel, "object": objs[0], "objects": objs,
+            "arity": 2, "split": "train", "heldout_concept": False, "llm": True,
+        })
+    stats["classes"] = sum(len(o) for o in classes.values())
+    stats["axioms"] = len(out)
+    return out, dict(stats)
+
+
+def apply_dr_axioms(axioms, mode=None, rows=None):
+    """
+    Step B3 (LTN_DR_AXIOMS): replace or extend the positive domain/range TRAIN
+    axioms with LLM-proposed ones. Replaced thesis axioms get split "unused":
+    they keep their predicates (so evaluation can still score their classes)
+    but are never trained on. Returns the new axiom list.
+    """
+    mode = DR_AXIOMS if mode is None else mode
+    if mode not in DR_AXIOM_MODES:
+        raise ValueError(f"LTN_DR_AXIOMS must be one of {', '.join(DR_AXIOM_MODES)}, got {mode!r}")
+    if mode == "thesis":
+        return axioms
+    console.print(f"\n[bold]Step B3: Domain/range train axioms from the LLM ({mode})[/bold]")
+    if rows is None:
+        if not LLM_AXIOMS_FILE.exists():
+            raise FileNotFoundError(f"{LLM_AXIOMS_FILE} not found: run scripts/llm_axioms.py "
+                                    "first, or set LTN_LLM_AXIOMS_FILE")
+        rows = json.loads(LLM_AXIOMS_FILE.read_text(encoding="utf-8"))["rows"]
+    meta_path = AXIOM_DIR / "split_meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+    heldout = meta.get("heldout_concepts", []) if CONCEPT_SPLIT else []
+    llm, stats = llm_dr_axioms(rows, axioms, "llm_kept" if mode == "both" else mode, heldout)
+    out, n_unused = [], 0
+    for a in axioms:
+        if mode != "both" and a.get("relation_type") in DR_TYPES.values() \
+                and a.get("split", "train") == "train":
+            a = dict(a, split="unused")
+            n_unused += 1
+        out.append(a)
+    out += llm
+    path = AXIOM_DIR / (f"axioms_dr_{mode}_{RUN_NAME}.json" if RUN_NAME else f"axioms_dr_{mode}.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"mode": mode, "source": str(LLM_AXIOMS_FILE), "stats": stats,
+                   "n_thesis_train_replaced": n_unused, "axioms": llm}, f, indent=2, ensure_ascii=False)
+    console.print(f"  [green]{len(llm):,} LLM domain/range axioms ({stats.get('classes', 0):,} classes)"
+                  f" → {path.name}[/green]; thesis train domain/range axioms "
+                  + (f"replaced: {n_unused:,}" if n_unused else "kept"))
+    console.print("  [dim]Left out: " + ", ".join(
+        f"{k} {v:,}" for k, v in sorted(stats.items())
+        if k not in ("proposals", "classes", "axioms")) + "[/dim]")
+    return out
+
+
 def extra_train_axioms(base_axioms, n=None, per_file=None, entity_to_id=None,
                        heldout_concepts=None, seed=None, types=None):
     """
@@ -597,16 +745,8 @@ def extra_train_axioms(base_axioms, n=None, per_file=None, entity_to_id=None,
     types = EXTRA_AXIOM_TYPES if types is None else types
     allowed = {t.lower() for t in types}
 
-    def pairs(ax):
-        cs = splits.axiom_concepts(ax)
-        return {frozenset((cs[0], o)) for o in cs[1:] if o != cs[0]} if cs else set()
-
-    blocked = splits.excluded_pairs(base_axioms)
-    held_ids = {a["axiom_id"] for a in base_axioms
-                if a.get("split") in ("val", "test", "concept_test")}
-    for c in corrupt_axioms(base_axioms):
-        if c["corrupted_from"] in held_ids:
-            blocked |= pairs(c)
+    pairs = _concept_pairs
+    blocked = _blocked_pairs(base_axioms)
     used = {a.get("ltn_formula") for a in base_axioms}
     known = {_axiom_key(a) for a in base_axioms}
 
@@ -1812,7 +1952,10 @@ def run_ltn_training(axioms, extra_axioms=()):
     val_axioms = [a for a in axioms if a.get("split") == "val"]
     console.print(f"\n[bold]Step C: LTN training ({len(train_axioms)} train axioms, "
                   f"{len(val_axioms)} validation, "
-                  f"{len(axioms) - len(train_axioms) - len(val_axioms)} test, {EPOCHS} epochs, "
+                  f"{sum(a.get('split') in ('test', 'concept_test') for a in axioms)} test, "
+                  + (f"{sum(a.get('split') == 'unused' for a in axioms)} replaced (LTN_DR_AXIOMS), "
+                     if DR_AXIOMS != "thesis" else "")
+                  + f"{EPOCHS} epochs, "
                   f"relational facts: {RELATIONAL_FACTS}"
                   f"{', run ' + RUN_NAME if RUN_NAME else ''})[/bold]")
     if extra_axioms:
@@ -1871,6 +2014,7 @@ def run_ltn_training(axioms, extra_axioms=()):
                       + (f" ({', '.join(f'{k} {v}' for k, v in sorted(dropped.items()))})"
                          if dropped else "")
                       + f"; {len(train_axioms):,} train / {len(val_axioms):,} validation remain")
+    dr_train_axioms = [a for a in axioms if a.get("llm")]
     # Concept split: nothing about held-out concepts is trained except their KG vector.
     facts = build_grounding_facts(train_axioms, pred_names, entity_to_id, rng,
                                   exclude=heldout if CONCEPT_SPLIT else ())
@@ -1917,7 +2061,9 @@ def run_ltn_training(axioms, extra_axioms=()):
 
     # Relational facts (Visual Genome). The splits are always built and saved
     # so that every ablation variant is evaluated on the same test triples.
-    base_axioms = [a for a in axioms if not a.get("extra")]
+    # LLM domain/range axioms (LTN_DR_AXIOMS) are left out too, so every mode
+    # has the same relational facts and validation controls.
+    base_axioms = [a for a in axioms if not a.get("extra") and not a.get("llm")]
     _, base_rel_names = predicate_vocab(base_axioms)
     rel_facts_all = (prepare_relational_facts(base_rel_names, entity_to_id, heldout)
                      if base_rel_names else None)
@@ -2034,6 +2180,8 @@ def run_ltn_training(axioms, extra_axioms=()):
                 "entity_features": ENTITY_FEATURES if emb_path.exists() else "random",
                 "weight_decay": WEIGHT_DECAY,
                 "n_extra_train_axioms": n_extra,
+                "dr_axioms": DR_AXIOMS,
+                "dr_train_axioms": dr_train_axioms,
                 "steps_per_epoch": steps_per_epoch,
                 "extra_axiom_batch": EXTRA_AXIOM_BATCH if n_extra else 0,
                 "extra_axiom_types": sorted({a["relation_type"] for a in extra_train}),
@@ -2211,6 +2359,9 @@ def main():
     load_pipeline_axioms()
     axioms = combine_axioms()
     extras = add_extra_train_axioms(axioms)
+    if DR_AXIOMS in ("llm_kept", "llm_all"):  # no thesis domain/range axioms through the extras
+        extras = [e for e in extras if e["relation_type"] not in DR_TYPES.values()]
+    axioms = apply_dr_axioms(axioms)
     run_ltn_training(axioms, extras)
 
     console.print()
