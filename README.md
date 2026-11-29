@@ -118,7 +118,16 @@ A killed run leaves `.pipeline.lock` behind; delete it if no pipeline process is
 | 11 | `train_ltn.py` | Train the grounded LTN |
 | 12 | `evaluate.py` | Held-out evaluation against the baselines |
 
-Changing the concept embeddings changes the alignment, so re-run steps 0-12. `demo.py` (Gradio, not a step) detects concepts in an image with SigLIP 2 and shows the matching KG entities and axioms.
+Changing the concept embeddings changes the alignment, so re-run steps 0-12.
+
+### Demo
+
+```bash
+python scripts/export_demo_assets.py      # builds demo/build/ (~90 MB, a ready Hugging Face Space)
+python demo/build/app.py
+```
+
+A Gradio app over the two final models and their facts-only twins: **Roles** (can *X* do *R* to *Y*? relation truth and domain/range classes per model), **Membership** (is *X* a *C*? plus each model's top classes), **LLM axioms** (the LLM's proposals for a relation and the pipeline's verdicts), **Predict the relation** (count prior vs LTN). Subject and object can also be picked from an uploaded image (SigLIP 2). Deployment: `demo/README.md`. The older `scripts/demo.py` shows the axioms around concepts detected in an image.
 
 ### Final configurations
 

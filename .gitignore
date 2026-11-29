@@ -27,3 +27,6 @@ ARCHITECTURE.md
 CHANGES.md
 FUTURE_CHANGES.md
 RESULTS.md
+
+# Built demo (scripts/export_demo_assets.py)
+demo/build/
