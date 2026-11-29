@@ -5,6 +5,8 @@ import re
 import time
 from pathlib import Path
 
+from src.kg_filters import clean_concept_list
+
 
 semantic_relationships = ['/r/Antonym', '/r/DefinedAs', '/r/DistinctFrom',
     '/r/EtymologicallyDerivedFrom', '/r/EtymologicallyRelatedTo', '/r/FormOf',
@@ -109,8 +111,9 @@ def find_extended_synonyms_in_df(df, admissible_concepts=None, db_path=data_dir 
         :param concepts_list: A list of concept strings in the format "/c/en/concept".
         :return: A list of unique concepts without language tags.
         """
-        filtered_concepts = {re.sub(r"/[a-z]+$", "", concept) for concept in concepts_list if concept != "/c/en"}
-        return list(filtered_concepts)
+        # clean_concept_uri drops broken labels ("/c/en", wrongly decoded
+        # "ain�t") and strips sense suffixes ("/c/en/need/v/wikt/en_2").
+        return clean_concept_list(concepts_list)
 
     # Add a new column with synonyms
     df['extended_synonyms'] = df['concept'].apply(get_synonyms_for_row)
@@ -186,10 +189,7 @@ def find_extended_antonyms_in_df(df, admissible_concepts=None, db_path=data_dir 
 
     def postprocessing_concepts_list(concepts_list):
         filtered = []
-        for concept in concepts_list:
-            concept = re.sub(r"/[a-z]+$", "", concept)
-            if concept == "/c/en":
-                continue
+        for concept in clean_concept_list(concepts_list):
             if admissible_concepts is not None and concept not in admissible_concepts:
                 continue
             filtered.append(concept)

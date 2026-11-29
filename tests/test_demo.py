@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from scripts.demo import find_active_axioms, top_k_concept_neighbours
+from scripts.demo import find_active_axioms, scores_for_matching_axioms, top_k_concept_neighbours
 
 
 class TestFindActiveAxioms:
@@ -163,3 +163,25 @@ class TestFindActiveAxiomsDistribution:
         ]
         active = find_active_axioms(["car"], axioms, {"a1": 0.9, "a2": 0.9})
         assert [a["axiom_id"] for a in active] == ["a1"]
+
+
+class TestScoresForMatchingAxioms:
+    def _ax(self, aid, s, r, o):
+        return {"axiom_id": aid, "subject": s, "relation_type": r, "object": o}
+
+    def test_score_kept_only_when_content_matches(self):
+        # Ids are positional: a curated file from an older run reuses thesis_00655
+        # for a different axiom than the one the current evaluation scored.
+        shown = [self._ax("thesis_00655", "building", "IsA", "condominium"),
+                 self._ax("thesis_00001", "tree", "IsA", "organism")]
+        reference = [self._ax("thesis_00655", "department", "Disjoint", "extroverted"),
+                     self._ax("thesis_00001", "tree", "IsA", "organism")]
+        scores = {"thesis_00655": 0.97, "thesis_00001": 0.91}
+        assert scores_for_matching_axioms(shown, reference, scores) == {"thesis_00001": 0.91}
+
+    def test_mismatched_axiom_is_shown_unscored(self):
+        shown = [self._ax("thesis_00655", "building", "IsA", "condominium")]
+        reference = [self._ax("thesis_00655", "department", "Disjoint", "extroverted")]
+        scores = scores_for_matching_axioms(shown, reference, {"thesis_00655": 0.97})
+        active = find_active_axioms(["building"], shown, scores)
+        assert active[0]["satisfaction"] is None and not active[0]["fired"]

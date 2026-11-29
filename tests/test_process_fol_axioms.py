@@ -689,6 +689,10 @@ class TestCheckEquivalenceFOLAxiomsForPredicates:
 # ===========================================================================
 
 
+# The similarity-based negative axioms are the NEGATIVE_AXIOMS=similarity path
+# (the default is sibling disjointness, tested in test_kg_filters.py).
+@patch.dict("os.environ", {"NEGATIVE_AXIOMS": "similarity"})
+@patch("src.concept_embeddings.fol_thresholds")
 @patch("scripts.process_fol_axioms.generate_equivalence_fol_axioms_for_predicates")
 @patch("scripts.process_fol_axioms.generate_equivalence_fol_axioms_for_objects_and_attributes")
 @patch("scripts.process_fol_axioms.generate_negative_axioms_with_objects_and_attributes")
@@ -705,6 +709,7 @@ class TestCheckEquivalenceFOLAxiomsForPredicates:
 @patch("scripts.process_fol_axioms.joblib.load")
 @patch("scripts.process_fol_axioms.joblib.dump")
 @patch("scripts.process_fol_axioms.load_numberbatch")
+@patch("src.axiom_quality.STRICT_AXIOMS", False)  # original generation path (F2 off)
 def test_main_integration(
     mock_load_numberbatch,
     mock_dump,
@@ -722,7 +727,14 @@ def test_main_integration(
     mock_gen_neg_oa,
     mock_gen_eq_oa,
     mock_gen_eq_preds,
+    mock_fol_thresholds,
 ):
+    mock_fol_thresholds.return_value = {
+        "equivalence_predicates": 0.81,
+        "equivalence_objects_and_attributes": 0.93,
+        "negative_objects_and_attributes": 0.41,
+        "negative_predicates": 0.42,
+    }
     dummy_oa_hier = pd.DataFrame({
         "concept": ["/c/en/dog"],
         "Hypernyms": [["/c/en/animal"]],
@@ -851,6 +863,11 @@ def test_main_integration(
     # Generator call counts
     mock_gen_eq_preds.assert_called_once()
     mock_gen_eq_oa.assert_called_once()
+    # Thresholds on the active embedding scale are passed to every generator
+    assert mock_gen_eq_preds.call_args.kwargs["threshold"] == 0.81
+    assert mock_gen_eq_oa.call_args.kwargs["threshold"] == 0.93
+    assert mock_gen_neg_oa.call_args.kwargs["similarity_threshold"] == 0.41
+    assert mock_gen_neg_preds.call_args.kwargs["similarity_threshold"] == 0.42
     mock_gen_neg_oa.assert_called_once()
     mock_gen_neg_ant.assert_called_once()
     mock_gen_neg_preds.assert_called_once()

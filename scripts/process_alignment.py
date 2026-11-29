@@ -80,7 +80,9 @@ def main():
     else:
         raise ValueError("Attributes synsets not present in data")
 
-    file_path = data_dir / "numberbatch.joblib"
+    from src import config
+    file_path = config.concept_embeddings_path()
+    logger.info(f"Concept embeddings: {file_path.name} (CONCEPT_EMBEDDINGS={config.CONCEPT_EMBEDDING_BACKEND})")
     embeddings_dict = load_numberbatch(file_path)
     concepts = list(embeddings_dict.keys())
     vectors = np.array(list(embeddings_dict.values()), dtype=np.float32)

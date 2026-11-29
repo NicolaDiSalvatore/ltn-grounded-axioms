@@ -2,8 +2,8 @@
 
 Loads the frequency-ranked concept lists (from step 3 / pass 1) and all axiom
 files (from steps 4-8) to produce:
-  - aligned_predicates_extended2.joblib
-  - fol_axioms_in_images2.joblib
+  - fol_axioms_in_images2.joblib (needs image_id from step 1)
+  - hypernyms_count.joblib
   - Various plots and console statistics
   - One text file per axiom category (e.g. positive_domain_axioms.txt)
 """
@@ -173,7 +173,10 @@ def main():
     # ========================================================================
     logger.info("Section 3/17: Building aligned_predicates...")
     aligned_objects_and_attributes = joblib.load(data_dir / "aligned_objects_and_attributes.joblib")
-    for col in ["object_synsets", "subject_synsets", "synsets"]:
+    # vg_synsets: Visual Genome's original predicate synsets, kept by the
+    # step-1 remap (F8); lists must become tuples for drop_duplicates.
+    for col in [c for c in ["object_synsets", "subject_synsets", "synsets", "vg_synsets"]
+                if c in aligned_predicates.columns]:
         aligned_predicates[col] = aligned_predicates[col].apply(
             lambda x: tuple(x) if isinstance(x, (list, tuple, str)) else (x,)
         )
@@ -648,15 +651,25 @@ def main():
         "total_axioms",
     ]
 
-    # image_id may be absent from the data; skip per-image aggregation if missing
+    # image_id comes from step 1 (src/flattening.py). Data flattened before that
+    # column was added has none: skip the per-image statistics and write no file
+    # (an empty placeholder would hide the problem from run_pipeline's checks).
     if "image_id" not in aligned_predicates.columns:
-        logger.warning("Section 12/17: 'image_id' column not found, skipping.")
-        joblib.dump(pd.DataFrame(), data_dir / "fol_axioms_in_images2.joblib")
-        logger.info("Section 12/17: fol_axioms_in_images skipped (no image_id).")
+        logger.error(
+            "Section 12/17: 'image_id' column not found; fol_axioms_in_images2 NOT written. "
+            "Re-run steps 1-9 so relationships.joblib carries image_id."
+        )
     else:
+        # Union of each column's per-triple axiom lists, one list per image.
+        # Explicit per-column agg: the former nested groupby().apply(df.apply(...))
+        # let pandas expand equal-length lists into rows (and drop all-empty
+        # images), leaving NaN cells that crashed the len() below.
+        def _union_lists(series):
+            return list({a for lst in series if isinstance(lst, (list, tuple, set)) for a in lst})
+
         fol_axioms_in_images = (
             aligned_predicates.groupby("image_id")[axiom_cols]
-            .apply(lambda df: df.apply(lambda x: list(set(chain.from_iterable(x)))))
+            .agg({col: _union_lists for col in axiom_cols})
             .reset_index()
         )
 

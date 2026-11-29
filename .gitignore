@@ -19,3 +19,11 @@ assertions.db
 
 # Stray Windows-reserved filename
 nul
+# Secrets (API keys)
+.env
+
+# Local working notes (not versioned)
+ARCHITECTURE.md
+CHANGES.md
+FUTURE_CHANGES.md
+RESULTS.md

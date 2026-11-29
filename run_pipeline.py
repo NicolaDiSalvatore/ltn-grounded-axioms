@@ -19,28 +19,34 @@ from pathlib import Path
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", handlers=[logging.StreamHandler()])
 logger = logging.getLogger("pipeline")
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from src import config as _cfg  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 STATE = ROOT / ".pipeline_state.json"
 LOCK = ROOT / ".pipeline.lock"
+# Concept embeddings used by steps 2/7/8: sentence embeddings (default) or
+# Numberbatch, selected with CONCEPT_EMBEDDINGS.
+CONCEPT_EMB = _cfg.concept_embeddings_path()
 
 MAX_RETRIES = 0
 RETRY_DELAY = 5
 
 STEPS = [
-    {"n": 0, "name": "Convert ConceptNet data files", "script": "process_conceptnet_data.py", "desc": "Convert assertions.csv.gz → assertions.db and numberbatch.txt.gz → numberbatch.joblib."},
+    {"n": 0, "name": "Convert ConceptNet data files", "script": "process_conceptnet_data.py", "desc": "Convert assertions.csv.gz → assertions.db and numberbatch.txt.gz → numberbatch.joblib; encode ConceptNet labels with a sentence-embedding model (CONCEPT_EMBEDDINGS=sentence)."},
     {"n": 1, "name": "Flatten raw VG JSON", "script": "process_flattening.py", "desc": "Flatten relationships.json into a .joblib DataFrame."},
-    {"n": 2, "name": "Align concepts to ConceptNet",  "script": "process_alignment.py", "desc": "Align VG synsets to ConceptNet via Numberbatch embeddings."},
+    {"n": 2, "name": "Align concepts to ConceptNet",  "script": "process_alignment.py", "desc": "Align VG synsets to ConceptNet via concept embeddings (sentence embeddings by default, CONCEPT_EMBEDDINGS); the synset's own word ranks first."},
     {"n": 3, "name": "Generate frequency stats & intermediate data (pass 1)", "script": "process_statistics_pass1.py", "desc": "Generate frequency-ranked concept lists and upleveled alignments needed by steps 4-8."},
-    {"n": 4, "name": "Generate extended synonyms/antonyms", "script": "process_similarities_generation.py", "desc": "Query ConceptNet for Synonym/Antonym relations to configurable depth."},
+    {"n": 4, "name": "Generate extended synonyms/antonyms", "script": "process_similarities_generation.py", "desc": "Query ConceptNet for Synonym/Antonym relations to configurable depth; broken labels are dropped."},
     {"n": 5, "name": "Generate ConceptNet triples", "script": "process_triples_generations.py", "desc": "Query ConceptNet for relationships between aligned concepts."},
-    {"n": 6, "name": "Generate hypernym/hyponym hierarchies", "script": "process_hierarchies_generation.py", "desc": "Follow /r/IsA chains in ConceptNet to build hierarchy structures."},
+    {"n": 6, "name": "Generate hypernym/hyponym hierarchies", "script": "process_hierarchies_generation.py", "desc": "Follow WordNet-checked /r/IsA chains in ConceptNet (HIERARCHY_FILTER) to build hierarchies, nearest parents first."},
     {"n": 7, "name": "Build domain & range lists", "script": "process_PD_PR_ND_NR_generations.py", "desc": "Build positive/negative domain & range lists with hypernym expansion."},
-    {"n": 8, "name": "Generate FOL axioms", "script": "process_fol_axioms.py", "desc": "Generate equivalence, negative, ontological, domain, and range FOL axioms."},
+    {"n": 8, "name": "Generate FOL axioms", "script": "process_fol_axioms.py", "desc": "Generate equivalence, disjointness (sibling concepts, NEGATIVE_AXIOMS), ontological, domain, and range FOL axioms."},
     {"n": 9, "name": "Final statistics & visualizations (pass 2)", "script": "process_statistics_pass2.py", "desc": "Compute alignment metrics, axiom counts, aggregate stats, and produce plots."},
-    {"n": 10, "name": "Generate PyKEEN, CLIP & Wikidata embeddings", "script": "embeddings.py", "desc": "Train TransE embeddings on ConceptNet triples, compute CLIP text embeddings, enrich with Wikidata types."},
-    {"n": 11, "name": "Train LTN model", "script": "train_ltn.py", "desc": "Load pipeline axioms, combine with LLM axioms, train KGLTN model."},
-    {"n": 12, "name": "Evaluate & benchmark", "script": "evaluate.py", "desc": "Neuro-symbolic axiom validation: LTN satisfaction by relation type, consistency summary, source comparison metrics."},
+    {"n": 10, "name": "Generate KG, vision-language & Wikidata embeddings", "script": "embeddings.py", "desc": "Train RotatE/ComplEx KG embeddings with a small lr/dim sweep (KGE_MODEL, KGE_SWEEP), SigLIP 2 text embeddings (VLM_MODEL), Wikidata types."},
+    {"n": 11, "name": "Train LTN model", "script": "train_ltn.py", "desc": "Load and split pipeline axioms, build Visual Genome relational facts, train the LTN (checkpoint chosen on the validation split)."},
+    {"n": 12, "name": "Evaluate & benchmark", "script": "evaluate.py", "desc": "Held-out axiom satisfaction vs untrained/corrupted baselines, AUCs, and relational grounding on Visual Genome test triples."},
 ]
 
 INPUT_FILES = {
@@ -48,17 +54,14 @@ INPUT_FILES = {
 }
 
 UPSTREAM = {
-     2: [DATA / "numberbatch.joblib", DATA / "relationships.joblib"],
-     7: [DATA / "numberbatch.joblib"],
-     8: [DATA / "numberbatch.joblib"],
-     9: [DATA / "assertions.db"],
+     2: [CONCEPT_EMB, DATA / "relationships.joblib"],
      3: [DATA / "aligned_objects.joblib", DATA / "aligned_unique_objects2.joblib", DATA / "aligned_relationships.joblib", DATA / "aligned_unique_predicates2.joblib", DATA / "aligned_attributes.joblib", DATA / "aligned_unique_attributes2.joblib", DATA / "assertions.db"],
     4: [DATA / "aligned_unique_objects3.joblib", DATA / "50_general_objects_and_attributes.joblib", DATA / "30_general_predicates.joblib"],
     5: [DATA / "aligned_unique_objects3.joblib", DATA / "aligned_unique_predicates3.joblib", DATA / "semantic_relations_general_predicates.joblib", DATA / "semantic_relations_predicates2.joblib"],
     6: [DATA / "aligned_unique_objects3.joblib", DATA / "aligned_unique_predicates3.joblib", DATA / "aligned_unique_attributes3.joblib", DATA / "aligned_unique_objects_and_attributes3.joblib", DATA / "50_general_objects_and_attributes.joblib", DATA / "30_general_predicates.joblib", DATA / "general_hypernyms_count.joblib", DATA / "semantic_and_functional_relations_general_predicates3.joblib"],
-    7: [DATA / "aligned_unique_objects3.joblib", DATA / "aligned_unique_predicates3.joblib", DATA / "aligned_relationships2.joblib", DATA / "objects_and_attributes_hierarchies3.joblib", DATA / "semantic_and_functional_relations_general_predicates3.joblib", DATA / "semantic_and_functional_relations_general_predicates_with_hierarchies.joblib", DATA / "general_hypernyms_count.joblib"],
-    8: [DATA / "objects_and_attributes_hierarchies3.joblib", DATA / "range_and_domain_classes_for_general_predicates2.joblib", DATA / "positive_domain_and_range_for_predicates.joblib", DATA / "general_hypernyms_count.joblib", DATA / "semantic_and_functional_relations_general_predicates_with_hierarchies.joblib", DATA / "semantic_and_functional_relations_general_predicates3.joblib", DATA / "concepts_semantically_related_to_objects_and_attributes.joblib", DATA / "semantic_relations_predicates2.joblib"],
-     9: [DATA / "aligned_unique_objects3.joblib", DATA / "aligned_unique_attributes3.joblib", DATA / "aligned_unique_objects_and_attributes3.joblib", DATA / "aligned_unique_predicates3.joblib", DATA / "predicates_hierarchies.joblib", DATA / "aligned_relationships.joblib", DATA / "aligned_objects_and_attributes.joblib", DATA / "aligned_objects2.joblib", DATA / "aligned_attributes2.joblib", DATA / "objects_and_attributes_hierarchies3.joblib", DATA / "positive_range_fol_axioms_limited.joblib", DATA / "positive_domain_fol_axioms_limited.joblib", DATA / "positive_domain_using_capable_of_fol_axioms_limited.joblib", DATA / "negative_domain_using_not_capable_of_fol_axioms_limited.joblib", DATA / "hypernyms_fol_axioms.joblib", DATA / "hypernyms_fol_axioms2.joblib", DATA / "negative_axioms_with_predicates.joblib", DATA / "negative_axioms_with_predicates_antonyms.joblib", DATA / "negative_axioms_with_general_objects_and_attributes.joblib", DATA / "equivalence_fol_axioms_for_objects_and_attributes.joblib", DATA / "equivalence_fol_axioms_for_predicates.joblib", DATA / "hypernyms_fol_axioms_extended2.joblib", DATA / "predicates_fol_axioms2.joblib"],
+    7: [CONCEPT_EMB, DATA / "aligned_unique_objects3.joblib", DATA / "aligned_unique_predicates3.joblib", DATA / "aligned_relationships2.joblib", DATA / "objects_and_attributes_hierarchies3.joblib", DATA / "semantic_and_functional_relations_general_predicates3.joblib", DATA / "semantic_and_functional_relations_general_predicates_with_hierarchies.joblib", DATA / "general_hypernyms_count.joblib"],
+    8: [CONCEPT_EMB, DATA / "objects_and_attributes_hierarchies3.joblib", DATA / "range_and_domain_classes_for_general_predicates2.joblib", DATA / "positive_domain_and_range_for_predicates.joblib", DATA / "general_hypernyms_count.joblib", DATA / "semantic_and_functional_relations_general_predicates_with_hierarchies.joblib", DATA / "semantic_and_functional_relations_general_predicates3.joblib", DATA / "concepts_semantically_related_to_objects_and_attributes.joblib", DATA / "semantic_relations_predicates2.joblib"],
+     9: [DATA / "assertions.db", DATA / "aligned_unique_objects3.joblib", DATA / "aligned_unique_attributes3.joblib", DATA / "aligned_unique_objects_and_attributes3.joblib", DATA / "aligned_unique_predicates3.joblib", DATA / "predicates_hierarchies.joblib", DATA / "aligned_relationships.joblib", DATA / "aligned_objects_and_attributes.joblib", DATA / "aligned_objects2.joblib", DATA / "aligned_attributes2.joblib", DATA / "objects_and_attributes_hierarchies3.joblib", DATA / "positive_range_fol_axioms_limited.joblib", DATA / "positive_domain_fol_axioms_limited.joblib", DATA / "positive_domain_using_capable_of_fol_axioms_limited.joblib", DATA / "negative_domain_using_not_capable_of_fol_axioms_limited.joblib", DATA / "hypernyms_fol_axioms.joblib", DATA / "hypernyms_fol_axioms2.joblib", DATA / "negative_axioms_with_predicates.joblib", DATA / "negative_axioms_with_predicates_antonyms.joblib", DATA / "negative_axioms_with_general_objects_and_attributes.joblib", DATA / "equivalence_fol_axioms_for_objects_and_attributes.joblib", DATA / "equivalence_fol_axioms_for_predicates.joblib", DATA / "hypernyms_fol_axioms_extended2.joblib", DATA / "predicates_fol_axioms2.joblib"],
      10: [DATA / "relationships_within_visual_genome.joblib"],
     11: [DATA / "equivalence_fol_axioms_for_predicates.joblib",
          DATA / "embeddings" / "pykeen_entity_embeddings.npy",
@@ -68,7 +71,7 @@ UPSTREAM = {
 }
 
 OUTPUTS = {
-     0: [DATA / "numberbatch.joblib", DATA / "assertions.db"],
+     0: [DATA / "numberbatch.joblib", DATA / "assertions.db"] + ([CONCEPT_EMB] if CONCEPT_EMB != DATA / "numberbatch.joblib" else []),
      1: [DATA / "relationships.joblib"],
     2: [DATA / "aligned_objects.joblib", DATA / "aligned_relationships.joblib", DATA / "aligned_attributes.joblib", DATA / "aligned_unique_objects2.joblib", DATA / "aligned_unique_predicates2.joblib", DATA / "aligned_unique_attributes2.joblib"],
      3: [DATA / "aligned_unique_objects3.joblib", DATA / "aligned_unique_predicates3.joblib", DATA / "aligned_unique_attributes3.joblib", DATA / "aligned_unique_objects_and_attributes3.joblib", DATA / "50_general_objects_and_attributes.joblib", DATA / "30_general_predicates.joblib", DATA / "aligned_objects2.joblib", DATA / "aligned_attributes2.joblib", DATA / "aligned_relationships2.joblib", DATA / "aligned_objects_and_attributes.joblib", DATA / "general_hypernyms_count.joblib"],
@@ -77,11 +80,14 @@ OUTPUTS = {
     6: [DATA / "objects_and_attributes_hierarchies3.joblib", DATA / "objects_hierarchies3.joblib", DATA / "attributes_hierarchies.joblib", DATA / "predicates_hierarchies.joblib", DATA / "general_hypernyms_hierarchies.joblib", DATA / "semantic_and_functional_relations_general_predicates_with_hierarchies.joblib"],
     7: [DATA / "range_and_domain_classes_for_general_predicates2.joblib", DATA / "positive_domain_and_range_for_predicates.joblib"],
      8: [DATA / "equivalence_fol_axioms_for_predicates.joblib", DATA / "equivalence_fol_axioms_for_objects_and_attributes.joblib", DATA / "negative_axioms_with_general_objects_and_attributes.joblib", DATA / "negative_axioms_with_predicates.joblib", DATA / "negative_axioms_with_predicates_antonyms.joblib", DATA / "hypernyms_fol_axioms.joblib", DATA / "hypernyms_fol_axioms2.joblib", DATA / "positive_domain_fol_axioms.joblib", DATA / "positive_domain_fol_axioms_limited.joblib", DATA / "positive_range_fol_axioms.joblib", DATA / "positive_range_fol_axioms_limited.joblib", DATA / "negative_domain_fol_axioms.joblib", DATA / "negative_domain_fol_axioms_limited.joblib", DATA / "negative_range_fol_axioms.joblib", DATA / "negative_range_fol_axioms_limited.joblib", DATA / "positive_domain_using_capable_of_fol_axioms.joblib", DATA / "positive_domain_using_capable_of_fol_axioms_limited.joblib", DATA / "negative_domain_using_not_capable_of_fol_axioms.joblib", DATA / "negative_domain_using_not_capable_of_fol_axioms_limited.joblib", DATA / "hypernyms_fol_axioms_extended2.joblib", DATA / "predicates_fol_axioms2.joblib"],
-     9: [DATA / "aligned_predicates_extended2.joblib", DATA / "fol_axioms_in_images2.joblib", DATA / "aligned_predicates3.joblib", DATA / "objects_Conceptnet_relationships_count.joblib", DATA / "attributes_Conceptnet_relationships_count.joblib", DATA / "predicates_Conceptnet_relationships_count.joblib", DATA / "hypernyms_count.joblib"],
+     # Only what process_statistics_pass2.py actually writes. Its sections 6 and 13
+     # (aligned_predicates_extended2 / ConceptNet relationship counts) are disabled in
+     # the script, and aligned_predicates3 is never saved; nothing downstream reads them.
+     9: [DATA / "fol_axioms_in_images2.joblib", DATA / "hypernyms_count.joblib"],
      10: [DATA / "embeddings" / "pykeen_entity_embeddings.npy",
           DATA / "embeddings" / "pykeen_entity_map.json",
-          DATA / "embeddings" / "clip_text_embeddings.npy",
-          DATA / "embeddings" / "clip_entity_map.json",
+          DATA / "embeddings" / "vlm_text_embeddings.npy",
+          DATA / "embeddings" / "vlm_entity_map.json",
           DATA / "embeddings" / "wikidata_enrichment.json"],
     11: [DATA / "axioms" / "axioms_thesis_pipeline.json",
          DATA / "axioms" / "axioms_combined.json",
@@ -252,6 +258,13 @@ def main():
             ok = validate(sn, f"input for step {sn} ({sn_name})", files) and ok
         if ok: logger.info("All required input files found.")
         return
+
+    if args.python == sys.executable and sys.prefix == sys.base_prefix:
+        logger.warning(
+            f"Not running inside a virtual environment ({sys.executable}). The project "
+            "dependencies (pykeen, LTNtorch, sentence-transformers) live in the venv; run "
+            "<venv>\\Scripts\\python.exe run_pipeline.py ... or pass --python <venv python>."
+        )
 
     acquire_lock()
     try:

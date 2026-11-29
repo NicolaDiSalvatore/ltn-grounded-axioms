@@ -162,6 +162,14 @@ def main():
         relationships_starting_from_visual_genome_objects,
         relationships_ending_in_visual_genome_objects,
     ) = find_relationships_with_synonyms_complete(objects_concepts)
+    joblib.dump(
+        relationships_starting_from_visual_genome_objects,
+        data_dir / "relationships_starting_from_visual_genome_objects.joblib",
+    )
+    joblib.dump(
+        relationships_ending_in_visual_genome_objects,
+        data_dir / "relationships_ending_in_visual_genome_objects.joblib",
+    )
 
     semantic_and_functional_relations_general_predicates = (
         add_related_and_capable_columns(

@@ -125,7 +125,8 @@ def main():
         / "semantic_and_functional_relations_general_predicates_with_hierarchies.joblib"
     )
 
-    embedding_dict = load_numberbatch(data_dir / "numberbatch.joblib")
+    from src import config
+    embedding_dict = load_numberbatch(config.concept_embeddings_path())
 
     # ── Merge subject/object synsets with aligned concepts ──────────────────
     logger.info("Merging subject/object synsets with aligned concepts...")
@@ -183,7 +184,14 @@ def main():
     )
 
     # ── Thresholds and filtering ─────────────────────────────────────────────
+    # WordNet-derived hypernyms (step 6) are admissible even when no ConceptNet
+    # IsA edge ends in exactly that URI.
+    from src.hierarchies_generation import wordnet_hypernym_uris
+
     general_hypernyms_list = list(general_hypernyms_count["Hypernyms"])
+    general_hypernyms_list += sorted(
+        wordnet_hypernym_uris(objects_and_attributes_hierarchies) - set(general_hypernyms_list))
+    general_hypernyms_list = set(general_hypernyms_list)  # membership tests only
 
     for suffix in ["positive_domain", "positive_range"]:
         range_and_domain_classes_for_general_predicates[
@@ -194,6 +202,24 @@ def main():
             ],
             general_hypernyms_list,
         )
+
+    # F2 (STRICT_AXIOMS=on): domain/range = the most specific classes that
+    # cover the predicate's observed Visual Genome subjects/objects, skipping
+    # classes true of most entities (src/axiom_quality.py). Replaces the
+    # percentile-filtered hypernym lists above.
+    from src.axiom_quality import STRICT_AXIOMS, domain_range_classes
+
+    if STRICT_AXIOMS:
+        dr_classes, _ = domain_range_classes(aligned_vg_relationships, concept_to_hypernyms)
+        for i, suffix in enumerate(["positive_domain", "positive_range"]):
+            range_and_domain_classes_for_general_predicates[
+                f"{suffix}_with_filtered_hypernyms"
+            ] = range_and_domain_classes_for_general_predicates["concept"].map(
+                lambda c, i=i: list(dr_classes.get(c, ([], []))[i]))
+        n_dom = sum(1 for d, _ in dr_classes.values() if d)
+        n_rng = sum(1 for _, r in dr_classes.values() if r)
+        logger.info(f"Strict domain/range: {n_dom} predicates with a domain, "
+                    f"{n_rng} with a range, of {len(dr_classes)}")
 
     # ── Positive domain via CapableOf ────────────────────────────────────────
     logger.info("Generating positive domain using CapableOf...")

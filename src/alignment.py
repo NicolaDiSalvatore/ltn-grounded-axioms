@@ -224,6 +224,7 @@ def get_synset_embedding_with_pos(synsets, embeddings_dict):
         return None, None
 
 
+@lru_cache(maxsize=None)
 def is_valid_concept(concept):
 
     """
@@ -263,44 +264,33 @@ def find_top_5_similar_batch(synset_embedding, vectors, concepts, synset_pos, ba
 
     synset_embedding = synset_embedding / np.linalg.norm(synset_embedding)
 
+    # Rank the WHOLE vocabulary. (The old version stopped after the first
+    # batch that yielded 20 valid concepts, i.e. it only ever searched the
+    # first 10,000 entries of the alphabetical vocabulary.) Similarities are
+    # computed batch-wise to bound temporary memory, then ranked globally.
+    if len(vectors) == 0:
+        return [], []
+    similarities = np.empty(len(vectors), dtype=np.float32)
+    for start_idx in range(0, len(vectors), batch_size):
+        batch = vectors[start_idx:start_idx + batch_size]
+        similarities[start_idx:start_idx + len(batch)] = np.dot(batch, synset_embedding)
+
+    # Collect the 20 most similar valid concepts regardless of POS. Most top
+    # candidates are valid, so look at the best 200 first and widen only if needed.
     top_20_concepts = []
-
-    num_batches = (len(vectors) + batch_size - 1) // batch_size
-
-    for i in range(num_batches):
-        start_idx = i * batch_size
-        end_idx = min((i + 1) * batch_size, len(vectors))
-        batch = vectors[start_idx:end_idx]
-
-        if len(batch) == 0:
-            continue
-
-        similarities = np.dot(batch, synset_embedding)
-
-        # Use partial sort for top 200 candidates, then fully sort those
-        n_candidates = min(200, len(similarities))
-        top_batch_idx = np.argpartition(similarities, -n_candidates)[-n_candidates:]
-        top_batch_idx = top_batch_idx[np.argsort(similarities[top_batch_idx])[::-1]]
-        top_batch_sim = similarities[top_batch_idx]
-
-        # Convert np.float32 to regular float
-        top_batch_sim = [float(sim) for sim in top_batch_sim]
-
-        # Collect the top 20 most similar concepts regardless of POS
-        for idx, sim in zip(top_batch_idx, top_batch_sim):
-            concept_lemma = concepts[start_idx + idx].split('/')[-1]
-
+    seen = 0
+    n_candidates = min(200, len(similarities))
+    while len(top_20_concepts) < 20 and seen < len(similarities):
+        top_idx = np.argpartition(-similarities, n_candidates - 1)[:n_candidates]
+        top_idx = top_idx[np.argsort(-similarities[top_idx], kind="stable")]
+        for idx in top_idx[seen:]:
             # Apply filtering to exclude strange concepts
-            if is_valid_concept(concept_lemma):
-                top_20_concepts.append((start_idx + idx, sim))
-
-            # Stop once we've collected 20 concepts
-            if len(top_20_concepts) >= 20:
-                break
-
-        # Stop processing further batches if 20 concepts are found
-        if len(top_20_concepts) >= 20:
-            break
+            if is_valid_concept(concepts[idx].split('/')[-1]):
+                top_20_concepts.append((int(idx), float(similarities[idx])))
+                if len(top_20_concepts) >= 20:
+                    break
+        seen = n_candidates
+        n_candidates = min(n_candidates * 10, len(similarities))
 
     # Now that we have the top 20, filter them by POS
     matching_pos_concepts = [(idx, sim) for idx, sim in top_20_concepts if synset_pos is not None and _get_pos(concepts[idx].split('/')[-1]) == synset_pos]
@@ -338,34 +328,32 @@ def find_top_5_similar_hybrid(synset_embedding, vectors, embeddings_dict, concep
     if synset_embedding is None:
         return [], []
 
-    top_concepts = []
-
-    # Check similarity with lemmas and synset name
+    # Direct lemma matches (the synset's own word in ConceptNet)
+    lemma_matches = {}
     synset_norm = synset_embedding / np.linalg.norm(synset_embedding)
     for synset_name in synsets:
         lemma_key = f'/c/en/{synset_name.split(".")[0].lower()}'
         if lemma_key in embeddings_dict:
             lemma_embedding = embeddings_dict[lemma_key]
             lemma_norm = lemma_embedding / (np.linalg.norm(lemma_embedding) + 1e-10)
-            similarity = float(np.dot(synset_norm, lemma_norm))
-            top_concepts.append((lemma_key, similarity))
+            lemma_matches[lemma_key] = float(np.dot(synset_norm, lemma_norm))
         else:
             logger.debug(f"Missing embedding for {lemma_key}")
 
-    # If not enough concepts, fallback to batch search
+    # Lemma matches rank first: a lexical match is the alignment, whereas a
+    # near-synonym that merely embeds closer (in -> inward, make -> piss) is
+    # not. Whole-vocabulary search results fill the remaining slots and are
+    # the fallback when no lemma exists in ConceptNet.
+    top_concepts = sorted(lemma_matches.items(), key=lambda x: x[1], reverse=True)[:5]
     if len(top_concepts) < 5:
         top_batch_concepts, top_batch_similarities = find_top_5_similar_batch(
             synset_embedding, vectors, concepts, synsets_pos, batch_size)
-        seen = set(c for c, _ in top_concepts)
         for c, s in zip(top_batch_concepts, top_batch_similarities):
-            if c not in seen:
+            if c not in lemma_matches:
                 top_concepts.append((c, s))
-                seen.add(c)
                 if len(top_concepts) >= 5:
                     break
 
-    # Sort by similarity and return top 5
-    top_concepts = sorted(top_concepts, key=lambda x: x[1], reverse=True)[:5]
     return [c[0] for c in top_concepts], [c[1] for c in top_concepts]
 
 def find_top_5_similar_concepts_in_dataframe(df, embeddings_dict, vectors, concepts):

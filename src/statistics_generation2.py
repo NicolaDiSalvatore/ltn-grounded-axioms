@@ -95,6 +95,11 @@ def calculate_alignment_metrics(df):
         ratio_to_mean = similarities[0] / np.mean(similarities[1:])
         metrics['ratio_to_mean'].append(ratio_to_mean)
 
+        # 3b. difference between top similarity and the mean of the others
+        # (declared above but never filled before, which made the DataFrame
+        # constructor fail: "All arrays must be of the same length").
+        metrics['difference_to_mean'].append(similarities[0] - np.mean(similarities[1:]))
+
         # 4. Similarity Drop-Off
         dropoff = similarities[0] - similarities[-1] if len(similarities) > 1 else 0
         metrics['similarity_dropoff'].append(dropoff)
@@ -102,7 +107,7 @@ def calculate_alignment_metrics(df):
 
     metrics_df = pd.DataFrame(metrics)
 
-    df = pd.concat([df, metrics_df], axis=1)
+    df = pd.concat([df.reset_index(drop=True), metrics_df], axis=1)
     
     return df
 

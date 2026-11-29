@@ -61,7 +61,7 @@ def merge_frequency_into(
     unique_df["synsets"] = unique_df["synsets"].apply(list)
     aligned_df["synsets"] = aligned_df["synsets"].apply(list)
     if fillna_freq:
-        unique_df["Frequency"] = unique_df["Frequency"].fillna(0).astype(int)
+        unique_df["Frequency"] = unique_df["Frequency"].fillna(0).astype("int64")  # int is int32 on Windows
     return aligned_df, unique_df
 
 

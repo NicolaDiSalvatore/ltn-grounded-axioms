@@ -272,10 +272,12 @@ def test_main_integration(
 
     # 8 loads
     assert mock_load.call_count == 8
-    # 2 dumps
-    assert mock_dump.call_count == 2
+    # 4 dumps: every file run_pipeline.py verifies for step 5
+    assert mock_dump.call_count == 4
     dump_paths = [str(c[0][1]) for c in mock_dump.call_args_list]
     assert any("relationships_within_visual_genome.joblib" in p for p in dump_paths)
+    assert any("relationships_starting_from_visual_genome_objects.joblib" in p for p in dump_paths)
+    assert any("relationships_ending_in_visual_genome_objects.joblib" in p for p in dump_paths)
     assert any("semantic_and_functional_relations_general_predicates3.joblib" in p for p in dump_paths)
 
     # processing chains called

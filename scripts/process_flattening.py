@@ -4,7 +4,8 @@ Flatten Visual Genome relationships.json and attributes.json into structured `.j
 
 import joblib
 import os
-from src.flattening import flatten_relationships, flatten_attributes, flatten_attribute_synsets
+from src.flattening import (flatten_relationships, flatten_attributes, flatten_attribute_synsets,
+                            remap_predicate_synsets)
 from pathlib import Path
 import logging
 from utils.utils import load_json
@@ -20,6 +21,13 @@ def main():
     data = load_json(rel_json)
 
     relationships_data = flatten_relationships(data)
+
+    # F8: fix Visual Genome's predicate synsets ("on" -> along.r.01, "riding"
+    # -> depend_on.v.01, ...); originals kept in `vg_synsets`.
+    # PREDICATE_REMAP=off keeps them unchanged.
+    relationships_data, n_changed = remap_predicate_synsets(relationships_data)
+    logger.info(f"Predicate synset remap: {n_changed:,} of {len(relationships_data):,} "
+                f"relationships changed")
 
     logger.info("Flattened DataFrame for relationships.json:")
     logger.info(relationships_data.head())

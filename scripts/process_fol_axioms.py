@@ -16,6 +16,7 @@ Step-by-step overview of the script:
     information for each concept.
 """
 
+import os
 import logging
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from src.fol_axioms import (
     generate_hypernyms_fol_axioms,
     generate_hypernyms_fol_axioms_extended,
     generate_negative_axioms_with_objects_and_attributes,
+    generate_sibling_disjoint_axioms,
     generate_negative_axioms_with_predicates,
     generate_negative_axioms_with_predicates_antonyms,
     generate_negative_domain_fol_axioms,
@@ -67,7 +69,32 @@ def main():
         data_dir / "concepts_semantically_related_to_objects_and_attributes.joblib",
     )
 
-    embeddings_dict = load_numberbatch(data_dir / 'numberbatch.joblib')
+    from src import config
+    from src.concept_embeddings import fol_thresholds
+    from src.axiom_quality import (STRICT_AXIOMS, filter_equivalence_axioms,
+                                   restrict_hierarchy, visual_genome_vocabulary,
+                                   wordnet_antonym_disjointness)
+
+    logger.info(f"Axiom quality filters (F2): STRICT_AXIOMS={'on' if STRICT_AXIOMS else 'off'}")
+    if STRICT_AXIOMS:
+        from src.hierarchies_generation import concept_synset_map
+
+        aligned_unique_predicates = joblib.load(data_dir / 'aligned_unique_predicates3.joblib')
+
+        noun_synsets = concept_synset_map(
+            joblib.load(data_dir / 'aligned_unique_objects3.joblib'),
+            joblib.load(data_dir / 'aligned_unique_attributes3.joblib'))
+
+    embeddings_dict = load_numberbatch(config.concept_embeddings_path())
+    # Thresholds on the active embedding's similarity scale (quantile-matched
+    # to the original Numberbatch values when using sentence embeddings).
+    thr = fol_thresholds(
+        config.CONCEPT_EMBEDDING_BACKEND,
+        config.THRESHOLD_CALIBRATION_JSON,
+        numberbatch_path=config.NUMBERBATCH_JOBLIB,
+        new_path=config.SENTENCE_EMBEDDINGS_JOBLIB,
+    )
+    logger.info(f"FOL similarity thresholds ({config.CONCEPT_EMBEDDING_BACKEND}): {thr}")
     def _is_clean_admissible(concept_uri):
         name = concept_uri.split('/')[-1]
         if name.isdigit():
@@ -80,13 +107,29 @@ def main():
         h for h in general_hypernyms_count['Hypernyms']
         if _is_clean_admissible(h)
     ]
+    # WordNet-derived hypernyms (step 6) are clean by construction and are
+    # admissible even without a ConceptNet IsA edge ending in that exact URI.
+    from src.hierarchies_generation import wordnet_hypernym_uris
+
+    _wn_hypernyms = wordnet_hypernym_uris(objects_and_attributes_hierarchies)
+    admissible_hypernyms += sorted(_wn_hypernyms - set(admissible_hypernyms))
+    # A set: generate_hypernyms_fol_axioms tests membership once per hypernym.
+    admissible_hypernyms = set(admissible_hypernyms)
 
     # ── Equivalence axioms (predicates) ──────────────────────────────────
     logger.info("Generating equivalence axioms for predicates...")
     equivalence_fol_axioms_for_predicates = generate_equivalence_fol_axioms_for_predicates(
         semantic_and_functional_relations_general_predicates,
         embeddings_dict,
+        threshold=thr["equivalence_predicates"],
     )
+    if STRICT_AXIOMS:
+        # Same synonym rule for predicates (drops ahead <-> above).
+        n_before = len(equivalence_fol_axioms_for_predicates)
+        equivalence_fol_axioms_for_predicates = filter_equivalence_axioms(
+            equivalence_fol_axioms_for_predicates, concept_synset_map(aligned_unique_predicates))
+        logger.info(f"Strict predicate synonyms: kept {len(equivalence_fol_axioms_for_predicates)}"
+                    f" of {n_before}")
     joblib.dump(
         equivalence_fol_axioms_for_predicates,
         data_dir / "equivalence_fol_axioms_for_predicates.joblib",
@@ -104,8 +147,17 @@ def main():
         generate_equivalence_fol_axioms_for_objects_and_attributes(
             concepts_semantically_related_to_objects_and_attributes,
             embeddings_dict,
+            threshold=thr["equivalence_objects_and_attributes"],
         )
     )
+    if STRICT_AXIOMS:
+        # Keep only WordNet synonyms in the aligned sense (drops dark <-> night
+        # style pairs from depth-2 ConceptNet synonym chains).
+        n_before = len(equivalence_fol_axioms_for_objects_and_attributes)
+        equivalence_fol_axioms_for_objects_and_attributes = filter_equivalence_axioms(
+            equivalence_fol_axioms_for_objects_and_attributes, noun_synsets)
+        logger.info(f"Strict synonyms: kept {len(equivalence_fol_axioms_for_objects_and_attributes)}"
+                    f" of {n_before} equivalence axioms")
     joblib.dump(
         equivalence_fol_axioms_for_objects_and_attributes,
         data_dir / "equivalence_fol_axioms_for_objects_and_attributes.joblib",
@@ -113,12 +165,28 @@ def main():
 
     # ── Negative axioms (objects & attributes) ───────────────────────────
     logger.info("Generating negative axioms for objects and attributes...")
-    negative_axioms_with_general_objects_and_attributes = (
-        generate_negative_axioms_with_objects_and_attributes(
-            general_hypernyms_hierarchies,
-            embeddings_dict,
+    # NEGATIVE_AXIOMS=siblings (default): disjointness between sibling Visual
+    # Genome concepts (cat / dog), capped by DISJOINT_MAX_AXIOMS.
+    # NEGATIVE_AXIOMS=similarity: the original method, every pair of the
+    # ~47k general hypernyms whose embeddings are dissimilar (~10M mostly
+    # trivial axioms such as carrots / stomach_ulcer).
+    negative_mode = os.getenv("NEGATIVE_AXIOMS", "siblings").lower()
+    if negative_mode == "similarity":
+        negative_axioms_with_general_objects_and_attributes = (
+            generate_negative_axioms_with_objects_and_attributes(
+                general_hypernyms_hierarchies,
+                embeddings_dict,
+                similarity_threshold=thr["negative_objects_and_attributes"],
+            )
         )
-    )
+    else:
+        negative_axioms_with_general_objects_and_attributes = generate_sibling_disjoint_axioms(
+            objects_and_attributes_hierarchies,
+            embeddings_dict,
+            max_similarity=thr["equivalence_objects_and_attributes"],
+            db_path=data_dir / "assertions.db",
+            max_axioms=int(os.getenv("DISJOINT_MAX_AXIOMS", "50000")),
+        )
     joblib.dump(
         negative_axioms_with_general_objects_and_attributes,
         data_dir / "negative_axioms_with_general_objects_and_attributes.joblib",
@@ -135,11 +203,19 @@ def main():
         data_dir / "negative_axioms_with_predicates_antonyms.joblib",
     )
 
-    logger.info("Generating negative axioms for predicates (low similarity)...")
-    negative_axioms_with_predicates = generate_negative_axioms_with_predicates(
-        range_and_domain_classes_for_general_predicates,
-        embeddings_dict,
-    )
+    if STRICT_AXIOMS:
+        # WordNet antonyms between Visual Genome predicates (above / below)
+        # instead of every pair of dissimilar predicates.
+        logger.info("Generating negative axioms for predicates (WordNet antonyms)...")
+        negative_axioms_with_predicates = wordnet_antonym_disjointness(aligned_unique_predicates)
+    else:
+        logger.info("Generating negative axioms for predicates (low similarity)...")
+        negative_axioms_with_predicates = generate_negative_axioms_with_predicates(
+            range_and_domain_classes_for_general_predicates,
+            embeddings_dict,
+            similarity_threshold=thr["negative_predicates"],
+        )
+    logger.info(f"Predicate disjointness axioms: {len(negative_axioms_with_predicates)}")
     joblib.dump(
         negative_axioms_with_predicates,
         data_dir / "negative_axioms_with_predicates.joblib",
@@ -151,6 +227,13 @@ def main():
         objects_and_attributes_hierarchies,
         admissible_hypernyms=admissible_hypernyms,
     )
+    if STRICT_AXIOMS:
+        # Class-level IsA only between Visual Genome concepts and their
+        # hypernyms, not the 47k general ConceptNet hypernyms.
+        vg_vocab = visual_genome_vocabulary(objects_and_attributes_hierarchies)
+        general_hypernyms_hierarchies = restrict_hierarchy(general_hypernyms_hierarchies, vg_vocab)
+        logger.info(f"Strict IsA: {len(general_hypernyms_hierarchies)} general-hypernym rows "
+                    f"within the Visual Genome vocabulary ({len(vg_vocab)} terms)")
     hypernyms_fol_axioms2 = generate_hypernyms_fol_axioms(
         general_hypernyms_hierarchies,
         admissible_hypernyms=admissible_hypernyms,
@@ -177,6 +260,11 @@ def main():
         range_and_domain_classes_for_general_predicates,
         'negative_range_with_filtered_hypernyms',
     )
+    if STRICT_AXIOMS:
+        # Negative domain/range come from ConceptNet NotCapableOf expanded
+        # with hypernyms (walk(x, y) -> ¬living_entities(x)): dropped.
+        negative_domain_fol_axioms = negative_domain_fol_axioms.iloc[0:0]
+        negative_range_fol_axioms = negative_range_fol_axioms.iloc[0:0]
 
     joblib.dump(positive_domain_fol_axioms, data_dir / "positive_domain_fol_axioms.joblib")
     joblib.dump(positive_domain_fol_axioms, data_dir / "positive_domain_fol_axioms_limited.joblib")
@@ -197,6 +285,12 @@ def main():
         semantic_and_functional_relations_general_predicates_with_hierarchies,
         'filtered_not_capable_of_hypernyms',
     )
+    if STRICT_AXIOMS:
+        # ConceptNet CapableOf / NotCapableOf targets with their hypernyms give
+        # have(x, y) -> large_vehicles(x); the Visual Genome-derived domains
+        # of step 7 replace them.
+        positive_domain_using_capable_of_fol_axioms =             positive_domain_using_capable_of_fol_axioms.iloc[0:0]
+        negative_domain_using_not_capable_of_fol_axioms =             negative_domain_using_not_capable_of_fol_axioms.iloc[0:0]
 
     joblib.dump(
         positive_domain_using_capable_of_fol_axioms,

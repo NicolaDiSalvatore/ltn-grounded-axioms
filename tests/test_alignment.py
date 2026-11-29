@@ -262,6 +262,22 @@ def test_find_top_5_similar_batch_basic() -> None:
     for s in top_sims:
         assert 0 <= s <= 1
 
+@patch('src.alignment.is_valid_concept', return_value=True)
+def test_find_top_5_similar_batch_searches_all_batches(_mock_valid: MagicMock) -> None:
+    """Regression: the search used to stop after the first batch that yielded
+    20 valid concepts, so a best match beyond the first batch was never found."""
+    rng = np.random.default_rng(0)
+    # First batch: 30 weakly similar concepts; best match sits in the last batch.
+    weak = np.column_stack([np.full(30, 0.1), rng.random((30, 2))])
+    vectors = np.vstack([weak, [[0.0, 1.0, 0.0]], [[1.0, 0.0, 0.0]]])
+    concepts = [f'/c/en/a{i}' for i in range(30)] + ['/c/en/zebra', '/c/en/table']
+    top_concepts, top_sims = find_top_5_similar_batch(
+        np.array([1.0, 0.0, 0.0]), vectors, concepts, None, batch_size=30
+    )
+    assert top_concepts[0] == '/c/en/table'
+    assert top_sims[0] == pytest.approx(1.0)
+    assert top_sims == sorted(top_sims, reverse=True)
+
 def test_find_top_5_similar_batch_none_embedding() -> None:
     concepts_list: list[str] = ['/c/en/dog']
     result_c, result_s = find_top_5_similar_batch(
@@ -288,6 +304,25 @@ def test_find_top_5_similar_hybrid(
     for c, s in zip(top_concepts, top_sims):
         assert c.startswith('/c/en/')
         assert 0 < s <= 1
+
+@patch('src.alignment.is_valid_concept', return_value=True)
+def test_find_top_5_similar_hybrid_lemma_ranks_first(_mock_valid: MagicMock) -> None:
+    """The synset's own word stays the top-1 even when a near-synonym embeds
+    closer; search results fill the remaining slots in similarity order."""
+    emb = {
+        '/c/en/inward': np.array([1.0, 0.0, 0.0]),
+        '/c/en/in': np.array([0.6, 0.8, 0.0]),
+        '/c/en/inside': np.array([0.9, 0.1, 0.0]),
+        '/c/en/table': np.array([0.0, 0.0, 1.0]),
+    }
+    concepts = list(emb)
+    vectors = np.array(list(emb.values()))
+    top_c, top_s = find_top_5_similar_hybrid(
+        np.array([1.0, 0.0, 0.0]), vectors, emb, concepts, ['in.r.01', 'in.r.02'], None)
+    assert top_c[0] == '/c/en/in'
+    assert top_c.count('/c/en/in') == 1
+    assert top_c[1:3] == ['/c/en/inward', '/c/en/inside']
+    assert top_s[1:] == sorted(top_s[1:], reverse=True)
 
 def test_find_top_5_similar_hybrid_none_embedding(
     embeddings_dict: dict[str, NDArray[np.float64]],

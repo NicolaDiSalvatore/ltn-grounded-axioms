@@ -3,6 +3,10 @@ Convert raw ConceptNet data files into the formats expected by the pipeline:
 
   1. assertions.csv.gz  →  data/assertions.db  (SQLite, table `conceptnet`)
   2. numberbatch.txt.gz →  data/numberbatch.joblib  (dict {uri: np.array})
+  3. (CONCEPT_EMBEDDINGS=sentence, the default) every ConceptNet label encoded
+     with a sentence-embedding model → data/concept_embeddings.joblib, in the
+     same {label: vector} format, plus the step-8 threshold calibration
+     data/concept_embeddings_thresholds.json (see src/concept_embeddings.py).
 """
 
 import gzip
@@ -11,7 +15,11 @@ import numpy as np
 import joblib
 import logging
 import os
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src import config
 
 CHUNK = 10_000
 
@@ -132,6 +140,20 @@ def main():
         convert_numberbatch(num_gz, num_out, logger)
     else:
         logger.warning(f"{num_gz} not found, skipping Numberbatch conversion.")
+
+    if config.CONCEPT_EMBEDDING_BACKEND == "sentence":
+        from src.concept_embeddings import build_and_save
+
+        build_and_save(
+            config.CONCEPT_EMBEDDING_MODEL,
+            config.SENTENCE_EMBEDDINGS_JOBLIB,
+            config.THRESHOLD_CALIBRATION_JSON,
+            numberbatch_path=num_out,
+            assertions_db=db_out,
+            device=os.getenv("DEVICE", "cpu"),
+        )
+    else:
+        logger.info("CONCEPT_EMBEDDINGS=numberbatch — skipping sentence embeddings.")
 
     logger.info("Done.")
 

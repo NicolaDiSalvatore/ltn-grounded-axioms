@@ -437,3 +437,15 @@ def test_load_joblib_file_failure(mock_load: MagicMock):
     mock_load.side_effect = FileNotFoundError('file not found')
     result = load_joblib_file('missing.joblib')
     assert result is None
+
+
+def test_alignment_metrics_v2_fills_every_column():
+    """statistics_generation2 used to leave difference_to_mean empty and fail."""
+    from src.statistics_generation2 import (calculate_alignment_metrics as calc2,
+                                            calculate_mean_std_alignment_metrics)
+
+    df = pd.DataFrame({"top_5_similarities": [[1.0, 0.8, 0.6], [0.9, 0.9, 0.6]]}, index=[5, 7])
+    out = calc2(df)
+    assert len(out) == 2
+    assert out["difference_to_mean"].tolist() == pytest.approx([0.3, 0.15])
+    assert not calculate_mean_std_alignment_metrics(out).isna().any().any()

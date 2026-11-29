@@ -7,7 +7,13 @@ name = "thesis-improvement"
 version = "2.0.0"
 description = "Processes Visual Genome scene graphs by aligning concepts with ConceptNet and WordNet"
 requires-python = ">=3.9"
+# Note: data/*.joblib were written with pandas>=2.3 / numpy 2 and cannot be
+# unpickled by older pandas/numpy versions.
 dynamic = ["dependencies"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+tracking = ["wandb>=0.16"]
 
 [project.scripts]
 process-alignment = "scripts.process_alignment:main"
@@ -20,6 +26,9 @@ process-fol-axioms = "scripts.process_fol_axioms:main"
 process-statistics-pass1 = "scripts.process_statistics_pass1:main"
 process-conceptnet-data = "scripts.process_conceptnet_data:main"
 process-statistics-pass2 = "scripts.process_statistics_pass2:main"
+embeddings = "scripts.embeddings:main"
+train-ltn = "scripts.train_ltn:main"
+evaluate = "scripts.evaluate:main"
 
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}

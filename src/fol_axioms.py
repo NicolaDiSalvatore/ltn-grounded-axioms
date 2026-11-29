@@ -288,6 +288,127 @@ def generate_negative_axioms_with_objects_and_attributes(df, embeddings_dict, si
 
 
 
+_LINK_RELATIONS = ('/r/Synonym', '/r/IsA', '/r/RelatedTo', '/r/SimilarTo', '/r/PartOf',
+                   '/r/HasA', '/r/FormOf', '/r/DerivedFrom', '/r/MannerOf', '/r/InstanceOf')
+
+
+def _linked_pairs(concepts, db_path, relations=_LINK_RELATIONS, chunk=500):
+    """Unordered pairs of `concepts` joined by any ConceptNet edge in `relations`."""
+    import sqlite3
+    from src.kg_filters import clean_concept_uri
+
+    concepts = sorted(set(concepts))
+    cset = set(concepts)
+    pairs = set()
+    rel_ph = ",".join("?" * len(relations))
+    conn = sqlite3.connect(db_path)
+    try:
+        for i in range(0, len(concepts), chunk):
+            # Edges may carry a sense suffix (/c/en/dog/n), so also look up the
+            # common suffixed forms; both ends are normalised in Python. Querying
+            # by start and by end covers edges stored in either direction.
+            part = [v for c in concepts[i:i + chunk] for v in (c, f"{c}/n", f"{c}/v", f"{c}/a")]
+            ph = ",".join("?" * len(part))
+            rows = []
+            for col in ("start", "end"):
+                rows += conn.execute(
+                    f"SELECT start, end FROM conceptnet WHERE {col} IN ({ph}) AND relation IN ({rel_ph})",
+                    (*part, *relations)).fetchall()
+            for s, e in rows:
+                s, e = clean_concept_uri(s), clean_concept_uri(e)
+                if s in cset and e in cset and s != e:
+                    pairs.add(frozenset((s, e)))
+    finally:
+        conn.close()
+    return pairs
+
+
+def generate_sibling_disjoint_axioms(df, embeddings_dict, max_similarity, db_path,
+                                     max_axioms=50000, per_parent=300, parents_k=2, seed=42):
+    """
+    Disjointness axioms between SIBLING concepts: two concepts that share a
+    near parent but are different kinds (cat / dog under animal, car / bicycle
+    under vehicle). These carry information, unlike pairs of random unrelated
+    concepts (carrots / stomach_ulcer), which any model satisfies for free.
+
+    A pair (a, b) is kept only when
+      * a and b share one of their `parents_k` nearest hypernyms;
+      * neither is a hypernym of the other (ConceptNet hierarchy or WordNet)
+        and they share no WordNet sense (not synonyms);
+      * no ConceptNet edge links them (Synonym, IsA, RelatedTo, SimilarTo,
+        PartOf, HasA, ...), so overlapping pairs like dog / pet are excluded;
+      * their embedding similarity is below `max_similarity` (near-synonyms);
+      * they are not both kinds of person in WordNet: roles overlap
+        (a pedestrian can be a student, a master a soldier).
+    At most `per_parent` pairs are drawn per parent and `max_axioms` in total,
+    by a seeded shuffle, so no single broad parent dominates.
+
+    :param df: DataFrame with 'concept' and 'Hypernyms' (nearest first).
+    :return: DataFrame with one column 'unique_axioms' (same format as
+             generate_negative_axioms_with_objects_and_attributes).
+    """
+    import random
+    from src.kg_filters import clean_concept_uri, concept_term, _synsets, _hypernym_closure
+
+    rng = random.Random(seed)
+    hypers, children = {}, {}
+    for concept, hyp in zip(df['concept'], df['Hypernyms']):
+        c = clean_concept_uri(concept)
+        if c is None or c not in embeddings_dict:
+            continue
+        hs = [h for h in (clean_concept_uri(x) for x in (hyp if isinstance(hyp, list) else [])) if h]
+        hypers[c] = set(hs)
+        for p in hs[:parents_k]:
+            children.setdefault(p, set()).add(c)
+
+    from nltk.corpus import wordnet as wn
+    person = wn.synset('person.n.01')
+
+    def wordnet_related(a, b):
+        ta, tb = concept_term(a), concept_term(b)
+        sa, sb = set(_synsets(ta, 'n')), set(_synsets(tb, 'n'))
+        if not sa or not sb:
+            return False
+        ca, cb = _hypernym_closure(ta, 'n'), _hypernym_closure(tb, 'n')
+        # Primary senses only: "dog" and "cat" also have rare senses meaning "a man".
+        pa, pb = _synsets(ta, 'n')[0], _synsets(tb, 'n')[0]
+        if person in pa.closure(lambda x: x.hypernyms()) and \
+                person in pb.closure(lambda x: x.hypernyms()):
+            return True  # roles overlap: a pedestrian can be a student
+        return bool(sa & sb) or bool(sa & cb) or bool(sb & ca)
+
+    candidates = set()
+    for parent in sorted(children):
+        kids = sorted(children[parent])
+        if len(kids) < 2:
+            continue
+        pairs = [(a, b) for i, a in enumerate(kids) for b in kids[i + 1:]]
+        rng.shuffle(pairs)
+        taken = 0
+        for a, b in pairs:
+            if taken >= per_parent:
+                break
+            if a in hypers.get(b, ()) or b in hypers.get(a, ()) or wordnet_related(a, b):
+                continue
+            ea, eb = np.asarray(embeddings_dict[a], np.float32), np.asarray(embeddings_dict[b], np.float32)
+            sim = float(ea @ eb / (np.linalg.norm(ea) * np.linalg.norm(eb) + 1e-10))
+            if sim >= max_similarity:
+                continue
+            candidates.add((a, b))
+            taken += 1
+    logger.info("Sibling disjointness: %d candidate pairs from %d parents", len(candidates), len(children))
+
+    linked = _linked_pairs({x for p in candidates for x in p}, db_path)
+    kept = sorted(p for p in candidates if frozenset(p) not in linked)
+    logger.info("Sibling disjointness: %d pairs left after removing ConceptNet-linked pairs",
+                len(kept))
+    rng.shuffle(kept)
+    kept = sorted(kept[:max_axioms])
+    axioms = [f"∀x (¬{a}(x) ∨ ¬{b}(x))" for a, b in kept]
+    logger.info("Generated %d sibling disjointness axioms", len(axioms))
+    return pd.DataFrame({'unique_axioms': axioms})
+
+
 def generate_negative_axioms_with_predicates_antonyms(df, embeddings_dict, similarity_threshold=1):
     """
     Generate mutually_exclusive (negative) FOL axioms based on antonym relationships between concepts.

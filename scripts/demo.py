@@ -2,13 +2,13 @@
 Phase 6: Gradio demo — deploy to HuggingFace Spaces (free).
 
 Shows the knowledge-graph pipeline end-to-end:
-  - Upload an image → zero-shot concept detection via CLIP (real CLIP model)
+  - Upload an image → zero-shot concept detection via SigLIP 2 (CLIP fallback)
   - Nearest-neighbour concepts in the learned entity-embedding space
-  - Active LTN axioms (from the combined thesis + LLM axioms)
+  - Active LTN axioms (from the thesis-pipeline axioms)
   - Full logic reasoning trace from fol_axioms.py outputs
   - Satisfaction scores from the trained LTN checkpoint
 
-This demo makes NO spatial/scene-graph claims. CLIP is used only for
+This demo makes NO spatial/scene-graph claims. SigLIP 2 is used only for
 zero-shot concept detection; semantic relations come from the knowledge
 graph (entity embeddings + LTN axiom validation), not from image content.
 
@@ -20,7 +20,6 @@ Deploy to HuggingFace Spaces (free):
 import json
 import os
 import sys
-import random
 from pathlib import Path
 
 import joblib
@@ -51,7 +50,16 @@ def load_pipeline_artefacts():
     # Axioms — prefer the curated demo subset; otherwise curate on the fly so
     # the demo works even before scripts/process_axiom_curation.py has run.
     curated_path = AXIOM_DIR / "axioms_demo.json"
-    if curated_path.exists():
+    source_path = AXIOM_DIR / "axioms_combined.json"
+    if (curated_path.exists() and source_path.exists()
+            and curated_path.stat().st_mtime < source_path.stat().st_mtime):
+        # axiom_ids are positional (thesis_00655, ...), so a curated file from an
+        # earlier run points at different axioms than the current scores.
+        console.print("[yellow]axioms_demo.json is older than axioms_combined.json — "
+                      "curating from the current axioms instead "
+                      "(re-run scripts/process_axiom_curation.py to refresh it).[/yellow]")
+        curated_path = None
+    if curated_path is not None and curated_path.exists():
         with open(curated_path) as f:
             artefacts["axioms_demo"] = json.load(f)
     else:
@@ -81,36 +89,30 @@ def load_pipeline_artefacts():
     sat_path = EVAL_DIR / "per_axiom_satisfaction.json"
     if sat_path.exists():
         with open(sat_path) as f:
-            artefacts["satisfaction_scores"] = json.load(f)
+            scores = json.load(f)
+        if source_path.exists():
+            # Keep a score only where the displayed axiom is the one that was scored.
+            with open(source_path, encoding="utf-8") as f:
+                reference = json.load(f)
+            shown = [a for k, v in artefacts.items() if k.startswith("axioms_") for a in v]
+            scores = scores_for_matching_axioms(shown, reference, scores)
+        artefacts["satisfaction_scores"] = scores
 
     # LTN checkpoint info
     ckpt_path = CHECKPOINT_DIR / "ltn_best.pt"
     if ckpt_path.exists():
         import torch
-        from scripts.train_ltn import KGLTNModel
+        from scripts.train_ltn import build_model_from_checkpoint
 
-        ckpt = torch.load(ckpt_path, map_location="cpu")
+        ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
         artefacts["checkpoint_info"] = {
             "epoch": ckpt.get("epoch", "?"),
             "loss": round(ckpt.get("loss", 0), 4),
-            "satisfaction": round(ckpt.get("satisfaction", 0), 4),
+            "satisfaction": round(ckpt.get("satisfaction") or 0, 4),
         }
         
-        # Instantiate and load model
-        pred_names = ckpt.get("pred_names", [])
-        rel_names = ckpt.get("relation_names", [])
-        emb_dim = ckpt.get("embedding_dim", 128)
-        
-        model = KGLTNModel(emb_dim, pred_names, rel_names)
-        
-        # Dynamically initialize embedding layer if present in checkpoint
-        if "entity_embeddings.weight" in ckpt["model_state_dict"]:
-            num_entities, _ = ckpt["model_state_dict"]["entity_embeddings.weight"].shape
-            model.entity_embeddings = torch.nn.Embedding(num_entities, emb_dim)
-
-        model.load_state_dict(ckpt["model_state_dict"])
-        model.eval()
-        artefacts["model"] = model
+        # Rebuild with the checkpoint's own hidden size / embeddings.
+        artefacts["model"] = build_model_from_checkpoint(ckpt)
 
         # Load entity map for grounding
         map_path = EMB_DIR / "pykeen_entity_map.json"
@@ -125,12 +127,38 @@ def load_pipeline_artefacts():
         artefacts["embedding_shape"] = str(embs.shape)
 
     # Alignment quality
-    aligned_path = JOBLIB_DIR / "aligned_unique_predicates.joblib"
+    aligned_path = JOBLIB_DIR / "aligned_unique_predicates2.joblib"
     if aligned_path.exists():
         df = joblib.load(aligned_path)
         artefacts["n_aligned_predicates"] = len(df)
 
     return artefacts
+
+
+def _axiom_key(ax):
+    return (ax.get("subject"), ax.get("relation_type"), ax.get("object"))
+
+
+def scores_for_matching_axioms(shown_axioms, reference_axioms, scores):
+    """Scores for the shown axioms whose content equals the scored axiom with that id.
+
+    Ids are positional, so the same id can name a different axiom in another run.
+    A mismatched axiom gets no score and is displayed as unscored.
+    """
+    ref = {a.get("axiom_id"): _axiom_key(a) for a in reference_axioms}
+    kept, dropped = {}, 0
+    for ax in shown_axioms:
+        aid = ax.get("axiom_id")
+        if aid not in scores:
+            continue
+        if ref.get(aid) == _axiom_key(ax):
+            kept[aid] = scores[aid]
+        else:
+            dropped += 1
+    if dropped:
+        console.print(f"[yellow]{dropped} axiom score(s) ignored: their id names a different "
+                      f"axiom in the current axioms_combined.json.[/yellow]")
+    return kept
 
 
 def _demo_axioms():
@@ -142,7 +170,7 @@ def _demo_axioms():
             "object": "animal",
             "natural_language": "Every dog is an animal",
             "confidence": 0.92,
-            "source": "llm_generated",
+            "source": "demo_fallback",
         },
         {
             "axiom_id": "a002",
@@ -151,7 +179,7 @@ def _demo_axioms():
             "object": "run",
             "natural_language": "Dogs are capable of running",
             "confidence": 0.88,
-            "source": "llm_generated",
+            "source": "demo_fallback",
         },
         {
             "axiom_id": "a003",
@@ -178,7 +206,7 @@ def _demo_axioms():
             "object": "sitting",
             "natural_language": "Chairs are used for sitting",
             "confidence": 0.97,
-            "source": "llm_generated",
+            "source": "demo_fallback",
         },
         {
             "axiom_id": "a006",
@@ -205,7 +233,7 @@ def _demo_axioms():
             "object": "fly",
             "natural_language": "Birds are capable of flying",
             "confidence": 0.85,
-            "source": "llm_generated",
+            "source": "demo_fallback",
         },
     ]
 
@@ -213,13 +241,33 @@ def _demo_axioms():
 # ── Inference ──────────────────────────────────────────────────────────────
 
 
-def detect_concepts(image):
+_VLM = None
+_VLM_ERROR = None
+
+
+def _get_vlm():
+    """Load the vision-language model once (SigLIP 2, CLIP fallback)."""
+    global _VLM, _VLM_ERROR
+    if _VLM is None and _VLM_ERROR is None:
+        try:
+            from src.vision_language import VisionLanguageModel
+
+            _VLM = VisionLanguageModel(config.VLM_MODEL, config.VLM_FALLBACK_MODEL,
+                                       device=os.getenv("DEVICE", "cpu"))
+        except Exception as e:
+            _VLM_ERROR = f"{type(e).__name__}: {e}"
+    return _VLM
+
+
+def detect_concepts(image, top_k=5):
     """
-    Zero-shot concept detection from an image using CLIP classification.
+    Zero-shot concept detection from an image with SigLIP 2 (CLIP fallback).
 
     Used only to seed which concepts to ground in the knowledge graph — no
-    spatial/scene-graph semantics are claimed from image content. Falls back
-    to mock detection if CLIP is unavailable.
+    spatial/scene-graph semantics are claimed from image content. SigLIP
+    scores are independent sigmoid probabilities. If no model can be loaded
+    an empty list is returned (the UI shows why); detections are never
+    invented.
     """
     candidates = [
         "dog",
@@ -239,35 +287,17 @@ def detect_concepts(image):
     ]
 
     if image is None:
-        return candidates[:5]
+        return []
 
+    vlm = _get_vlm()
+    if vlm is None:
+        console.print(f"[yellow]Vision-language model unavailable: {_VLM_ERROR}[/yellow]")
+        return []
     try:
-        from transformers import CLIPModel, CLIPProcessor
-        import torch
-        from PIL import Image
-
-        model = CLIPModel.from_pretrained("openai/clip-vit-base-patch32")
-        processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
-        model.eval()
-
-        prompts = [f"a photo of a {c}" for c in candidates]
-        inputs = processor(text=prompts, images=image, return_tensors="pt", padding=True)
-        with torch.no_grad():
-            outputs = model(**inputs)
-            probs = outputs.logits_per_image.softmax(dim=1)[0]
-
-        top_idx = probs.topk(5).indices.tolist()
-        return [candidates[i] for i in top_idx]
-
-    except Exception:
-        # Mock fallback
-        scenes = [
-            ["dog", "ball", "grass", "person", "fence"],
-            ["cat", "table", "cup", "window", "chair"],
-            ["car", "road", "tree", "building", "sky"],
-            ["bird", "branch", "leaf", "sky", "nest"],
-        ]
-        return random.choice(scenes)
+        return [label for label, _ in vlm.zero_shot(image, candidates, top_k=top_k)]
+    except Exception as e:
+        console.print(f"[yellow]Zero-shot detection failed: {e}[/yellow]")
+        return []
 
 
 def _resolve_entity_id(entity_to_id, concept):
@@ -512,7 +542,10 @@ def build_demo():
         active = find_active_axioms(concepts, axioms, satisfaction_scores)
         trace = format_trace(concepts, relationships, active, artefacts)
 
-        concepts_str = "\n".join(f"• {c}" for c in concepts)
+        concepts_str = "\n".join(f"• {c}" for c in concepts) or (
+            f"(no concepts: vision-language model unavailable — {_VLM_ERROR})"
+            if _VLM_ERROR else "(no image or no concepts detected)"
+        )
         rels_str = "\n".join(
             f"• {r['concept']} ~ {r['neighbour']}  (cos {r['score']:.3f})"
             for r in relationships
@@ -534,19 +567,19 @@ def build_demo():
 
     n_axioms = len(axioms)
     n_thesis = sum(1 for a in axioms if a.get("source") == "thesis_pipeline")
-    n_llm = sum(1 for a in axioms if a.get("source") == "llm_generated")
+    n_fallback = sum(1 for a in axioms if a.get("source") == "demo_fallback")
 
     with gr.Blocks(title="KG-LTN 2026 — Neurosymbolic Reasoning over Knowledge Graphs") as demo:
         gr.Markdown(f"""
 # KG-LTN 2026 — Neurosymbolic Reasoning over Knowledge Graphs
 
 Integrates **Knowledge Graphs** (ConceptNet + Wikidata) with **Logic Tensor Networks**
-and **LLM-automated FOL-axiom generation** (Groq LLaMA 3.3 70B, free tier).
+over FOL axioms generated automatically by the thesis pipeline.
 
 **Pipeline status:** {n_axioms} axioms loaded
-({n_thesis} from thesis pipeline · {n_llm} LLM-generated)
+({n_thesis} from thesis pipeline · {n_fallback} built-in fallback examples)
 
-Upload an image for **zero-shot concept detection (CLIP)** — concepts are then
+Upload an image for **zero-shot concept detection (SigLIP 2, CLIP fallback)** — concepts are then
 grounded in the knowledge graph: nearest-neighbour concepts in the learned
 embedding space and **LTN axiom validation** (no spatial/scene-graph claims).
 """)
@@ -556,7 +589,7 @@ embedding space and **LTN axiom validation** (no spatial/scene-graph claims).
                 run_btn = gr.Button("Analyse concepts", variant="primary")
             with gr.Column(scale=2):
                 with gr.Tab("Concepts"):
-                    obj_out = gr.Textbox(label="Detected concepts (CLIP)", lines=8)
+                    obj_out = gr.Textbox(label="Detected concepts (SigLIP 2)", lines=8)
                 with gr.Tab("Top relations in knowledge graph"):
                     rel_out = gr.Textbox(label="Nearest neighbours in entity-embedding space", lines=8)
                 with gr.Tab("Active axioms"):
@@ -579,7 +612,7 @@ gradio deploy
 [NeusymBridge @ AAAI 2026](https://neusymbridge.github.io/) ·
 [arXiv preprint](https://arxiv.org)
 
-*Built on: LTNtorch · PyKEEN · CLIP · ConceptNet · Groq · Wikidata*
+*Built on: LTNtorch · PyKEEN (RotatE/ComplEx) · SigLIP 2 · ConceptNet · Wikidata*
 """)
     return demo
 

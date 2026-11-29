@@ -15,7 +15,7 @@ import src
 import joblib
 import time
 import logging
-from src.hierarchies_generation import find_hierarchical_concepts_batch
+from src.hierarchies_generation import find_hierarchical_concepts_batch, concept_synset_map
 from pathlib import Path
 
 
@@ -36,9 +36,18 @@ def main():
     predicates_concepts = aligned_unique_predicates[['concept']]
     attributes_concepts = aligned_unique_attributes[['concept']]
 
+    # The WordNet synset each concept was aligned from (step 2). With
+    # HIERARCHY_SOURCE=wordnet (default) it fixes the sense, and the hypernyms
+    # come from that synset's WordNet path. Objects win over attributes.
+    noun_synsets = concept_synset_map(aligned_unique_objects, aligned_unique_attributes)
+    predicate_synsets = concept_synset_map(aligned_unique_predicates)
+
+    # Hierarchies use WordNet-checked IsA edges (src/kg_filters.py, env
+    # HIERARCHY_FILTER). Objects/attributes compare noun senses only (pos='n');
+    # predicates compare all senses.
     # Generate hierarchies for objects
     start = time.time()
-    objects_hierarchies = find_hierarchical_concepts_batch(objects_concepts, max_depth=4)
+    objects_hierarchies = find_hierarchical_concepts_batch(objects_concepts, max_depth=4, pos='n', synset_map=noun_synsets)
     end = time.time()
     total_time = end - start
     total_time_minutes = total_time / 60
@@ -46,7 +55,7 @@ def main():
     joblib.dump(objects_hierarchies, data_dir / 'objects_hierarchies3.joblib')
 
     start = time.time()
-    attributes_hierarchies = find_hierarchical_concepts_batch(attributes_concepts, max_depth=4)
+    attributes_hierarchies = find_hierarchical_concepts_batch(attributes_concepts, max_depth=4, pos='n', synset_map=noun_synsets)
     end = time.time()
     total_time = end - start
     total_time_minutes = total_time / 60
@@ -55,7 +64,7 @@ def main():
 
     # Generate hierarchies for objects and attributes
     start = time.time()
-    objects_and_attributes_hierarchies = find_hierarchical_concepts_batch(aligned_unique_objects_and_attributes, max_depth=4)
+    objects_and_attributes_hierarchies = find_hierarchical_concepts_batch(aligned_unique_objects_and_attributes, max_depth=4, pos='n', synset_map=noun_synsets)
     end = time.time()
     total_time = end - start
     total_time_minutes = total_time / 60
@@ -64,7 +73,7 @@ def main():
 
     # Generate hierarchies for predicates
     start = time.time()
-    predicates_hierarchies = find_hierarchical_concepts_batch(predicates_concepts, max_depth=4)
+    predicates_hierarchies = find_hierarchical_concepts_batch(predicates_concepts, max_depth=4, synset_map=predicate_synsets)
     end = time.time()
     total_time = end - start
     total_time_minutes = total_time / 60
@@ -73,7 +82,7 @@ def main():
 
     # Generate hierarchies for general hypernyms
     general_hypernyms_hierarchies_input = general_hypernyms_count.rename(columns={'Hypernyms': 'concept'})
-    general_hypernyms_hierarchies = find_hierarchical_concepts_batch(general_hypernyms_hierarchies_input, max_depth=4)
+    general_hypernyms_hierarchies = find_hierarchical_concepts_batch(general_hypernyms_hierarchies_input, max_depth=4, pos='n')
     joblib.dump(general_hypernyms_hierarchies, data_dir / "general_hypernyms_hierarchies.joblib")
 
     # Generate hierarchies for concepts in related_to, capable_of and not_capable_of columns
