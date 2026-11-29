@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Grounded LTN Axioms</title>
+  <meta name="description" content="Logic Tensor Networks trained on axioms built from Visual Genome, ConceptNet and WordNet, next to the same networks trained on facts only. Runs in the browser.">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <h1>Grounded axioms in a Logic Tensor Network</h1>
+      <p class="lede">Which kinds of things play which role in images, learned from axioms built automatically
+        from Visual Genome, ConceptNet and WordNet, next to the same networks trained on facts only.</p>
+      <p class="links">
+        <a href="https://github.com/NicolaDiSalvatore/ltn-grounded-axioms">Code on GitHub</a>
+        <a href="https://webthesis.biblio.polito.it/33407/">MSc thesis</a>
+        <span class="muted">Everything runs in your browser.</span>
+      </p>
+    </div>
+  </header>
+
+  <nav class="tabs wrap" role="tablist" aria-label="Demo sections">
+    <button role="tab" data-tab="roles" aria-selected="true">1 · Roles</button>
+    <button role="tab" data-tab="member">2 · Membership</button>
+    <button role="tab" data-tab="llm">3 · LLM axioms</button>
+    <button role="tab" data-tab="predict">4 · Predict the relation</button>
+    <button role="tab" data-tab="about">About</button>
+  </nav>
+
+  <main class="wrap">
+    <div id="loading" class="card">
+      <p>Loading the four models (about 12 MB)…</p>
+      <div class="progress"><div id="bar"></div></div>
+    </div>
+
+    <section id="tab-roles" class="panel" role="tabpanel" hidden>
+      <p class="intro">Can a <em>subject</em> do <em>relation</em> to an <em>object</em>? Each relation has thesis axioms
+        such as <code>ride(x, y) → person(x)</code>; the models score the relation and whether the subject and object
+        belong to the axiom's classes.</p>
+      <form class="query" id="f-roles">
+        <label>Subject<input name="s" list="dl-concepts" value="man" autocomplete="off" required></label>
+        <label>Relation<select name="rel" id="sel-rel"></select></label>
+        <label>Object<input name="o" list="dl-concepts" value="horse" autocomplete="off" required></label>
+        <button type="submit">Check</button>
+      </form>
+      <div class="presets" id="p-roles"></div>
+      <div class="result" id="r-roles" aria-live="polite"></div>
+    </section>
+
+    <section id="tab-member" class="panel" role="tabpanel" hidden>
+      <p class="intro">Is a <em>concept</em> a member of a <em>class</em>? The membership model was trained with ~19k
+        extra IsA axioms; the domain/range model was not.</p>
+      <form class="query" id="f-member">
+        <label>Concept<input name="x" list="dl-concepts" value="poodle" autocomplete="off" required></label>
+        <label>Class<input name="c" list="dl-classes" value="canine" autocomplete="off" required></label>
+        <button type="submit">Check</button>
+      </form>
+      <div class="presets" id="p-member"></div>
+      <div class="result" id="r-member" aria-live="polite"></div>
+    </section>
+
+    <section id="tab-llm" class="panel" role="tabpanel" hidden>
+      <p class="intro">An LLM (gpt-oss-120b) proposed the subject and object classes of each relation; the pipeline
+        checked every proposal against Visual Genome and the trained network.</p>
+      <form class="query" id="f-llm">
+        <label class="wide">Relation<select name="rel" id="sel-llm"></select></label>
+      </form>
+      <div class="presets" id="p-llm"></div>
+      <div class="result" id="r-llm" aria-live="polite"></div>
+    </section>
+
+    <section id="tab-predict" class="panel" role="tabpanel" hidden>
+      <p class="intro">Given a subject and an object, which relation links them? Three rankings: training counts,
+        the LTN relation networks of the domain/range model, and both combined.</p>
+      <form class="query" id="f-predict">
+        <label>Subject<input name="s" list="dl-concepts" value="man" autocomplete="off" required></label>
+        <label>Object<input name="o" list="dl-concepts" value="horse" autocomplete="off" required></label>
+        <button type="submit">Rank relations</button>
+      </form>
+      <div class="presets" id="p-predict"></div>
+      <div class="result" id="r-predict" aria-live="polite"></div>
+    </section>
+
+    <section id="tab-about" class="panel prose" role="tabpanel" hidden>
+      <h2>What this is</h2>
+      <p>A neuro-symbolic pipeline turns <strong>Visual Genome</strong>, <strong>ConceptNet</strong> and
+        <strong>WordNet</strong> into first-order-logic axioms, e.g. <code>ride(x, y) → person(x)</code> ("whatever
+        rides is a person"), and trains a <strong>Logic Tensor Network</strong> (LTN) on them: every class and
+        relation is a small network over frozen concept vectors that outputs a truth value in [0, 1].</p>
+      <p>Each model has a <strong>facts-only twin</strong>: the same network, trained on the same facts, with the
+        axiom loss removed. The difference between the two is what the axioms taught.</p>
+
+      <h2>Findings</h2>
+      <p class="muted">Held-out data, ROC-AUC (0.5 = chance), mean of three seeds.</p>
+      <div class="scroll">
+        <table>
+          <thead><tr><th></th><th>Domain/range model</th><th>Membership model</th><th>Embedding cosine</th><th>LLM (gpt-oss-120b)</th></tr></thead>
+          <tbody>
+            <tr><th>Membership ("is a poodle a canine?")</th><td>0.808</td><td><strong>0.912</strong></td><td>0.774</td><td><strong>0.940</strong></td></tr>
+            <tr><th>Domain / range ("can a man ride a cat?")</th><td><strong>0.844 / 0.810</strong></td><td>0.708 / 0.650</td><td>0.679 / 0.647</td><td>0.711 / 0.684</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ol>
+        <li><strong>The axioms teach "who does what", not "what is what"</strong>: +0.17 / +0.17 domain/range AUC over
+          facts only, in every seed and for unseen concepts; nothing for membership.</li>
+        <li><strong>Taxonomy and roles pull against each other</strong>: 19k extra IsA axioms raise membership
+          (0.81 → 0.91) but lower domain/range (0.84 → 0.71), hence two models.</li>
+        <li><strong>An LLM knows the taxonomy but not the roles</strong> of things in images.</li>
+        <li><strong>Downstream</strong>: the axioms improve relation prediction from the LTN (+0.046 MRR, +0.108 for
+          unseen concepts), but co-occurrence counts stay stronger.</li>
+        <li><strong>The pipeline grounds LLM knowledge</strong>: 81% of the LLM's domain/range proposals look right
+          to a human, but only 32% hold in held-out images; the checks keep the ones that do (63% vs 16%).</li>
+      </ol>
+
+      <h2>Reading the results</h2>
+      <ul>
+        <li>Truth values ≥ 0.5 are marked ✓. Embedding cosine is shown as (cos + 1) / 2: it ranks, but is not a
+          truth value, so it carries no mark.</li>
+        <li>An axiom with several classes (<code>person(x) ∨ animal(x)</code>) holds as much as its best class,
+          shown in brackets.</li>
+        <li>Relation names are the pipeline's WordNet-based names; the original Visual Genome phrases are shown in
+          brackets (<code>neglect</code> = "overlooking").</li>
+        <li>The models are the seed-42 checkpoints of the thesis runs, with float16 weights; values can differ
+          from the Python demo in the third decimal.</li>
+      </ul>
+
+      <h2>More</h2>
+      <p>Code, full results and how to retrain: <a href="https://github.com/NicolaDiSalvatore/ltn-grounded-axioms">github.com/NicolaDiSalvatore/ltn-grounded-axioms</a>.
+        It extends the MSc thesis <a href="https://webthesis.biblio.polito.it/33407/"><em>Integrating Knowledge Graphs
+        With Logic Tensor Networks</em></a> (Politecnico di Torino, 2024).</p>
+    </section>
+
+    <datalist id="dl-concepts"></datalist>
+    <datalist id="dl-classes"></datalist>
+  </main>
+
+  <footer class="wrap muted">Nicola Di Salvatore · Data: Visual Genome (CC BY 4.0), ConceptNet 5.7 (CC BY-SA 4.0), WordNet.</footer>
+</body>
+</html>

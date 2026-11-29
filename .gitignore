@@ -28,5 +28,6 @@ CHANGES.md
 FUTURE_CHANGES.md
 RESULTS.md
 
-# Built demo (scripts/export_demo_assets.py)
+# Built demos (scripts/export_demo_assets.py, scripts/export_static_demo.py)
 demo/build/
+demo/static_build/

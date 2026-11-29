@@ -3,6 +3,7 @@
 ![Python](https://img.shields.io/badge/python-%E2%89%A53.9-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Tests: pytest](https://img.shields.io/badge/tests-pytest-informational)
+[![Demo on Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20demo-Hugging%20Face%20Space-yellow)](https://huggingface.co/spaces/NicolaDiSalvatore/ltn-grounded-axioms)
 
 **Neuro-symbolic validation of a knowledge graph.** The pipeline turns Visual Genome (VG), ConceptNet and WordNet into **first-order logic (FOL) axioms**, trains a **Logic Tensor Network (LTN)** on them, and tests on held-out data whether the network learned something from the axioms that it would not learn from the facts alone.
 
@@ -158,12 +159,31 @@ Changing the concept embeddings changes the alignment, so re-run steps 0-12.
 
 ### Demo
 
+**Live demo: [huggingface.co/spaces/NicolaDiSalvatore/ltn-grounded-axioms](https://huggingface.co/spaces/NicolaDiSalvatore/ltn-grounded-axioms)**, the four models running in the browser.
+
+#### Using the demo
+
+Open the link; the models load in a few seconds and nothing is installed or sent to a server. Each tab has a form and a row of **Try:** examples that fill it in and run it. Concept fields autocomplete from the ~2,500 Visual Genome concepts.
+
+Every answer compares five rows: the **domain/range model** and the **membership model**, each followed by its **facts-only twin** (same network and facts, no axioms), and **embedding cosine** (no training). A model's row against its twin's is what the axioms taught. Truth values run from 0 to 1, with ✓ for ≥ 0.5; cosine only ranks and carries no mark.
+
+| Tab | What to enter | What it shows | Try |
+|---|---|---|---|
+| **1 · Roles** | subject, relation, object | how often the triple occurs in training, the thesis axiom's classes (e.g. *ride*: the subject is a *person*), and per model the relation's truth and whether the subject fits the domain and the object the range (best class in brackets) | `man ride horse`, then `man ride cat`: the domain/range model accepts the horse as a range (1.00 ✓) and rejects the cat (0.48 ✗); the membership model accepts both |
+| **2 · Membership** | concept, class | each model's truth for *concept is a class* and its five most likely classes | `poodle → canine`: 1.00 for the membership model, ≈ 0 for the domain/range model, which trades taxonomy for roles (finding 2) |
+| **3 · LLM axioms** | a relation | the classes gpt-oss-120b proposed for its subject and object, each check (symbolic, Visual Genome coverage and lift, LTN AUC), whether it was kept, whether it holds on held-out images, and the human label | `wear`: *person* and *clothing* pass every check and hold on held-out images; *device* and *body part* fail them (finding 5) |
+| **4 · Predict the relation** | subject, object | the top five relations from training counts, from the LTN relation networks, and from both combined; relations seen in training for the pair are in bold | `man ? horse`, `dog ? frisbee`: counts usually win; the LTN adds most for concepts never seen in training (finding 4) |
+| **About** | | the results table and the five findings | |
+
+Relation names are the pipeline's WordNet-based names, with the original Visual Genome phrases in brackets (`neglect` = "overlooking"). A triple marked as never seen in training may still be in the held-out split.
+
 ```bash
-python scripts/export_demo_assets.py      # builds demo/build/ (~90 MB, a ready Hugging Face Space)
+python scripts/export_demo_assets.py      # Gradio app: demo/build/ (~90 MB, with image upload)
 python demo/build/app.py
+python scripts/export_static_demo.py      # browser-only version: demo/static_build/ (~12 MB, the live demo)
 ```
 
-A Gradio app over the two final models and their facts-only twins: **Roles** (can *X* do *R* to *Y*? relation truth and domain/range classes per model), **Membership** (is *X* a *C*? plus each model's top classes), **LLM axioms** (the LLM's proposals for a relation and the pipeline's verdicts), **Predict the relation** (count prior vs LTN). Subject and object can also be picked from an uploaded image (SigLIP 2). Deployment: `demo/README.md`. The older `scripts/demo.py` shows the axioms around concepts detected in an image.
+Two front ends over the two final models and their facts-only twins and their facts-only twins: **Roles** (can *X* do *R* to *Y*? relation truth and domain/range classes per model), **Membership** (is *X* a *C*? plus each model's top classes), **LLM axioms** (the LLM's proposals for a relation and the pipeline's verdicts), **Predict the relation** (count prior vs LTN). The Gradio app (`demo/app.py`) can also pick the subject and object from an uploaded image (SigLIP 2) but needs a Python server. The static version (`demo/static/`) runs the same networks in plain JavaScript with float16 weights, matching the Python answers to within 0.001 (`tests/test_static_demo.py`), and is hosted for free as a static Space. Deployment: `demo/README.md` (Gradio) and `demo/static/README.md` (static). The older `scripts/demo.py` shows the axioms around concepts detected in an image.
 
 ### Final configurations
 

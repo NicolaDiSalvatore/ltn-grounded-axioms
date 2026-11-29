@@ -4,6 +4,8 @@ emoji: 🧩
 colorFrom: indigo
 colorTo: green
 sdk: gradio
+sdk_version: 6.12.0
+python_version: "3.11"
 app_file: app.py
 pinned: false
 ---
@@ -29,9 +31,12 @@ python demo/build/app.py
 ## Deploy to Hugging Face Spaces
 
 ```bash
-huggingface-cli login
-huggingface-cli upload <user>/<space-name> demo/build . --repo-type space
+hf auth login                                                   # a token with write access
+hf repos create <user>/<space-name> --repo-type space --space-sdk gradio
+hf upload <user>/<space-name> demo/build . --repo-type space --exclude "**/__pycache__/**"
 ```
 
-Create the Space first (SDK: Gradio, free CPU hardware). The checkpoints are uploaded with
-Git LFS automatically.
+Gradio Spaces on free CPU hardware now need a Hugging Face PRO account; the free
+alternative is the browser-only version in `demo/static/` (see its README), which is
+what the live demo runs. Large files (the checkpoints) are stored with Xet/LFS
+automatically. Re-run `hf upload` after a new export to update the Space.
