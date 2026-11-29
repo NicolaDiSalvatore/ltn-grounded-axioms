@@ -257,7 +257,6 @@ The suite in `tests/` has one module per pipeline step (flattening, alignment, s
 - `src/`: library modules: alignment, hierarchies and KG filters (`kg_filters.py`), axiom generation and quality filters (`fol_axioms.py`, `axiom_quality.py`), shared splits (`splits.py`), VG relational facts (`relational_grounding.py`), embeddings and vision-language wrappers.
 - `scripts/`: pipeline steps and experiments.
 - `tests/`: pytest suite (see [Tests](#tests)).
-- `old_src/`, `old_scripts/`: original [thesis](https://webthesis.biblio.polito.it/33407/) code, for reference only.
 
 ## Limitations
 
