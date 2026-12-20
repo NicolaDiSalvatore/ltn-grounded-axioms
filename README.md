@@ -11,6 +11,8 @@ It extends my MSc thesis, [*Integrating Knowledge Graphs With Logic Tensor Netwo
 
 **Live demo:** [huggingface.co/spaces/NicolaDiSalvatore/ltn-grounded-axioms](https://huggingface.co/spaces/NicolaDiSalvatore/ltn-grounded-axioms), the final models running in the browser.
 
+[![The Roles section of the demo: "man ride horse" checked by models trained with and without the rules](demo/demo.gif)](https://huggingface.co/spaces/NicolaDiSalvatore/ltn-grounded-axioms)
+
 ---
 
 ## How it works
