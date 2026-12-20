@@ -216,6 +216,12 @@ export class Demo {
     return (this.data.dr[rel] && this.data.dr[rel][type]) || [];
   }
 
+  // Every class of the domain/range rule, including those without a knowledge-graph
+  // vector, which the models never see (axiomClasses has only the scored ones).
+  roleRule(rel, type) {
+    return this.data.rules?.[rel]?.[type] || null;
+  }
+
   bestClass(key, rel, type, x) {
     let best = null;
     for (const c of this.axiomClasses(rel, type)) {
@@ -245,6 +251,8 @@ export class Demo {
       rows,
       domain_classes: this.axiomClasses(rel, DOMAIN),
       range_classes: this.axiomClasses(rel, RANGE),
+      domain_rule: this.roleRule(rel, DOMAIN),
+      range_rule: this.roleRule(rel, RANGE),
       seen_in_training: this.triples.get(`${rel}|${s}|${o}`) || 0,
       pair_relations: [...(this.pairRels.get(`${s}|${o}`) || [])].sort(),
       llm_subject: llm.filter((r) => r.side === "subject").map((r) => r.name),

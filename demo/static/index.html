@@ -35,11 +35,11 @@
     </div>
 
     <section id="tab-roles" class="panel" role="tabpanel" hidden>
-      <p class="intro">Can the subject do this to the object?</p>
+      <p class="intro">Does this triple make sense? Choose who acts, the action, and what it is done to</p>
       <form class="query" id="f-roles">
-        <label>Subject<input name="s" list="dl-concepts" value="man" autocomplete="off" required></label>
-        <label>Relation<select name="rel" id="sel-rel"></select></label>
-        <label>Object<input name="o" list="dl-concepts" value="horse" autocomplete="off" required></label>
+        <label>Subject<input name="s" list="dl-concepts" placeholder="e.g. man" autocomplete="off" required></label>
+        <label>Relation<select name="rel" id="sel-rel" required></select></label>
+        <label>Object<input name="o" list="dl-concepts" placeholder="e.g. horse" autocomplete="off" required></label>
         <button type="submit">Check</button>
       </form>
       <div class="presets" id="p-roles"></div>
@@ -49,8 +49,8 @@
     <section id="tab-member" class="panel" role="tabpanel" hidden>
       <p class="intro">Does the concept belong to the class?</p>
       <form class="query" id="f-member">
-        <label>Concept<input name="x" list="dl-concepts" value="poodle" autocomplete="off" required></label>
-        <label>Class<input name="c" list="dl-classes" value="canine" autocomplete="off" required></label>
+        <label>Concept<input name="x" list="dl-concepts" placeholder="e.g. poodle" autocomplete="off" required></label>
+        <label>Class<input name="c" list="dl-classes" placeholder="e.g. canine" autocomplete="off" required></label>
         <button type="submit">Check</button>
       </form>
       <div class="presets" id="p-member"></div>
@@ -58,7 +58,7 @@
     </section>
 
     <section id="tab-llm" class="panel" role="tabpanel" hidden>
-      <p class="intro">Classes proposed by an LLM (gpt-oss-120b), checked against images and the network.</p>
+      <p class="intro">Classes proposed by an LLM (gpt-oss-120b), checked against images and the network</p>
       <form class="query" id="f-llm">
         <label class="wide">Relation<select name="rel" id="sel-llm"></select></label>
       </form>
@@ -69,8 +69,8 @@
     <section id="tab-predict" class="panel" role="tabpanel" hidden>
       <p class="intro">Which relation links the two?</p>
       <form class="query" id="f-predict">
-        <label>Subject<input name="s" list="dl-concepts" value="man" autocomplete="off" required></label>
-        <label>Object<input name="o" list="dl-concepts" value="horse" autocomplete="off" required></label>
+        <label>Subject<input name="s" list="dl-concepts" placeholder="e.g. man" autocomplete="off" required></label>
+        <label>Object<input name="o" list="dl-concepts" placeholder="e.g. horse" autocomplete="off" required></label>
         <button type="submit">Rank relations</button>
       </form>
       <div class="presets" id="p-predict"></div>
@@ -78,28 +78,51 @@
     </section>
 
     <section id="tab-about" class="panel prose" role="tabpanel" hidden>
-      <p>Each <strong>axioms</strong> model learned from facts and logical rules built from Visual Genome, ConceptNet and
-        WordNet. Its <strong>facts only</strong> twin is the same network without the rules, so the difference is what
-        the rules taught.</p>
-      <p class="muted">ROC-AUC on held-out data (0.5 = chance), mean of three seeds.</p>
-      <div class="scroll">
-        <table>
-          <thead><tr><th></th><th>Domain/range model</th><th>Membership model</th><th>Embedding cosine</th><th>LLM (gpt-oss-120b)</th></tr></thead>
-          <tbody>
-            <tr><th>Membership</th><td>0.808</td><td><strong>0.912</strong></td><td>0.774</td><td><strong>0.940</strong></td></tr>
-            <tr><th>Domain / range (roles)</th><td><strong>0.844 / 0.810</strong></td><td>0.708 / 0.650</td><td>0.679 / 0.647</td><td>0.711 / 0.684</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p>The rules help with roles (+0.17 AUC over facts only), not with membership.</p>
-      <p class="muted">✓ means a truth value of at least 0.5. Cosine is a similarity, not a truth value. The class in
-        brackets is the best match among the axiom's classes. Shown models: seed 42.</p>
+      <h2>What this is</h2>
+      <p>Neural networks that learn from two things: <strong>facts</strong> taken from image descriptions (Visual Genome),
+        such as “man ride bicycle”, and logical <strong>rules</strong>, also called axioms, built from Visual Genome,
+        ConceptNet and WordNet, such as “the subject of <em>wear</em> is a person”. The demo shows what the rules add.</p>
+
+      <h2>The sections</h2>
+      <dl>
+        <dt>Roles</dt>
+        <dd>Checks a triple: a subject, a relation and an object, such as “man ride horse”. Each model says whether the
+          whole triple is plausible, and whether the subject and the object fit their place in it. Move the mouse over each word of the triple to see its rule or wordings.
+          <ul>
+            <li><strong>Subject and object classes:</strong> we take everything that appears as the subject (or the object)
+              of the relation in the image descriptions, and automatically pick up to four broader WordNet classes that
+              cover it, such as “person” for <em>wear</em>.</li>
+            <li><strong>Relation:</strong> wordings with the same WordNet meaning are grouped, so “riding”, “riding a” and
+              “riding on” become <em>ride</em>.</li>
+            <li><strong>Why some classes seem wrong:</strong> the choice is automatic, so it can be odd or too broad. Also,
+              classes missing from the knowledge graph are dropped before training. <em>ride</em> loses “wheeled vehicle” and
+              “placental (mammal)”, so “horse” can only be compared with “event” and “board”. Its score says how well it
+              fits as the object of <em>ride</em>, not that a horse is a board.</li>
+          </ul></dd>
+        <dt>Membership</dt>
+        <dd>Checks what something is, such as “is a poodle a canine?”. Each model gives a truth value, and lists the
+          classes it finds most likely for that concept.</dd>
+        <dt>LLM axioms</dt>
+        <dd>A large language model (gpt-oss-120b) was asked which classes can be the subject or the object of a relation.
+          Each answer goes through three checks: does it agree with the existing rule, is it common in the training data,
+          and does the neural network agree? The table shows the checks, the decision, and whether the decision was right.
+          Move the mouse over a column name to see what it means.</dd>
+        <dt>Predict the relation</dt>
+        <dd>Given a subject and an object, such as “dog” and “frisbee”, ranks the relations that could link them in three
+          ways: by how often they appear in the training data (<em>Training counts</em>), by the domain/range model
+          (<em>LTN</em>, Logic Tensor Network), and by both together (<em>Combined</em>).
+          Only the LTN shows a value, because it gives each relation a truth value from 0 (false) to 1 (true). The scores of the
+          other two have no fixed scale, so they are only used to put the relations in order.</dd>
+      </dl>
+
+      <h2>The models</h2>
+      <dl id="about-models"></dl>
     </section>
 
     <datalist id="dl-concepts"></datalist>
     <datalist id="dl-classes"></datalist>
   </main>
 
-  <footer class="wrap muted">Nicola Di Salvatore · Data: Visual Genome (CC BY 4.0), ConceptNet 5.7 (CC BY-SA 4.0), WordNet.</footer>
+  <footer class="wrap muted"><img src="nds.png" alt="NDS" width="22" height="22"><span>© 2026 Nicola Di Salvatore; Code: MIT License; Data: Visual Genome (CC BY 4.0), ConceptNet 5.7 (CC BY-SA 4.0), WordNet</span></footer>
 </body>
 </html>

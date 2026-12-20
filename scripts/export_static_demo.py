@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 STATIC_SRC = ROOT / "demo" / "static"
-FILES = ["index.html", "style.css", "core.js", "app.js", "README.md"]
+FILES = ["index.html", "style.css", "core.js", "app.js", "nds.png", "README.md"]
 
 
 class Packer:
@@ -120,6 +120,22 @@ def export_model(model, classes, relations, sanitize, norm, path):
             "hasRel": [i is not None for i in rel_ids]}
 
 
+def rule_classes(rel_names, norm):
+    """
+    {rel: {type: every class of its domain/range rule}}, including the classes that
+    have no KG vector and so are never scored; the Roles tab shows the whole rule.
+    """
+    rels, rules = set(rel_names), defaultdict(dict)
+    path = ROOT / "data" / "axioms" / "axioms_combined.json"
+    for a in json.loads(path.read_text(encoding="utf-8")):
+        rel, kind = norm(a.get("subject", "")), a.get("relation_type")
+        if kind not in ("PositiveDomain", "PositiveRange") or rel not in rels:
+            continue
+        classes = rules[rel].setdefault(kind, [])
+        classes += [c for c in map(norm, a["objects"]) if c not in classes]
+    return rules
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--assets", default=str(ROOT / "demo" / "build" / "assets"))
@@ -198,6 +214,7 @@ def main():
         "entities": names, "nConcepts": len(concepts), "conceptCounts": [n for _, n in concepts],
         "mean": [round(float(v), 6) for v in weight.mean(dim=0)],
         "classes": classes, "relations": relations, "dr": dr,
+        "rules": rule_classes(rel_names, norm),
         "llm": load("llm_axioms.json"),
         "tripleNames": tnames, "triples": triples, "triplesSkipped": skipped,
         "models": models, "ranking": manifest["ranking"], "presets": manifest["presets"],
