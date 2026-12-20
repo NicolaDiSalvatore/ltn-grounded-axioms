@@ -5,7 +5,7 @@
 ![Tests: pytest](https://img.shields.io/badge/tests-pytest-informational)
 [![Demo on Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20demo-Hugging%20Face%20Space-yellow)](https://huggingface.co/spaces/NicolaDiSalvatore/ltn-grounded-axioms)
 
-**Neuro-symbolic validation of a knowledge graph.** The pipeline turns Visual Genome (VG), ConceptNet and WordNet into **first-order logic (FOL) axioms**, trains a **Logic Tensor Network (LTN)** on them, and tests on held-out data whether the axioms teach anything the facts alone do not.
+**Neuro-symbolic validation of a knowledge graph.** The pipeline turns Visual Genome, ConceptNet and WordNet into **first-order logic axioms**, trains a **Logic Tensor Network** on them, and tests on held-out data whether the axioms teach anything the facts alone do not.
 
 It extends my MSc thesis, [*Integrating Knowledge Graphs With Logic Tensor Networks*](https://webthesis.biblio.polito.it/33407/) (Politecnico di Torino, 2024), adding shared splits, held-out concepts, facts-only twins, embedding and LLM baselines, and a downstream task.
 
@@ -23,14 +23,14 @@ WordNet ───────┘   (steps 0-3)  (4-7)   axioms (8) └─► bge
 
 1. **Symbolic stage (steps 0-9).** VG synsets are aligned to ConceptNet (after remapping misnamed VG predicates); hierarchies follow WordNet (`hat` → headdress → clothing). Each relation's domain/range is a greedy cover of its observed subjects/objects by ≤ 4 hypernym classes (`wear(x,y) → person(x)`). Step 8 writes IsA, synonymy, disjointness and positive/negative domain/range axioms.
 2. **Embeddings (step 10).** RotatE on the ConceptNet subgraph (~58k triples, 6k entities), with every held-out axiom pair removed to prevent leakage; optionally alongside bge label vectors.
-3. **LTN (step 11).** Shared unary and binary networks conditioned on each predicate's KG vector, so unseen classes can still be scored. Grounding facts and VG triples (with corrupted negatives) stop "everything false" from satisfying the axioms, which enter the loss as ∀-formulas (LTNtorch, Reichenbach implication, pMeanError p = 2).
-4. **Evaluation (step 12).** Seeded 70/10/20 axiom splits, VG triples split by subject–object pair, optionally 10% of concepts held out; hard *sibling* negatives (man rides *cat*). Baselines: untrained network, corrupted axioms, embedding cosine, an LLM, and the **facts-only twin** (`LTN_AXIOM_WEIGHT=0`). Paired bootstraps with 95% intervals over three seeds.
+3. **LTN (step 11).** One network scores all classes and another all relations. Each takes the predicate's KG embedding as input, so classes with no training axioms can still be scored from their position in the graph. Each axiom enters the loss as a "for all" formula with a truth score between 0 and 1 (LTNtorch, Reichenbach implication, pMeanError p = 2). Because an implication is true whenever its premise is false, a network that answers "false" to everything would satisfy such axioms; training also on known facts (class memberships from the graph, and VG triples with corrupted copies as negatives) rules this out.
+4. **Evaluation (step 12).** Axioms are split 70/10/20 into train/validation/test with a fixed seed. VG triples are split by subject–object pair, so a test pair never appears in training under any relation; optionally, 10% of concepts are held out entirely. Negatives are hard: one argument is swapped for a *sibling* concept, so *man rides horse* becomes *man rides cat*. The model is compared with an untrained network, embedding cosine, an LLM and its **facts-only twin** (same network and facts, but no axioms in the loss: `LTN_AXIOM_WEIGHT=0`), which isolates what the axioms add; corrupted axioms serve as a control. Differences are reported with 95% paired-bootstrap intervals over three training seeds (one seed for held-out concepts).
 
 ---
 
 ## Results
 
-Held-out ROC-AUC (0.5 = chance), mean of three seeds. *Membership*: "is a puppy a dog?". *Domain/range*: "can a man ride a horse?" vs a hard negative ("man rides cat").
+Scores are ROC-AUC on held-out examples, averaged over three training seeds: the probability that the model ranks a random true example above a random false one (1 = perfect, 0.5 = chance). *Membership* asks what things are ("is a puppy a dog?"). *Domain/range* asks who can do what to what: "man rides horse" should score above a hard negative such as "man rides cat".
 
 | | Domain/range model | Membership model (+19k IsA axioms) | Embedding cosine | LLM (gpt-oss-120b) |
 |---|---|---|---|---|
