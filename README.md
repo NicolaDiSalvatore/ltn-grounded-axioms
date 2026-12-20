@@ -162,6 +162,7 @@ pytest                           # whole suite (after pip install -e ".[dev]")
 
 - Domain/range means "typical in Visual Genome", not "possible": some hard negatives are true but unannotated.
 - Only relations occurring in VG are grounded by triples; many WordNet-based relation names misname the VG predicate (`solve` = "licking").
+- Rule classes without a knowledge-graph vector are dropped before training: 386 of the 439 training domain/range rules lose at least one class, and 57 lose all of them. `ride` keeps only *event* and *board* as objects, so the score says how well a concept fits the role, not what it is.
 - Held-out-concept results use one seed; variance over splits is not measured.
 - ConceptNet 5.7 is noisy; the filters remove most, not all, of it.
 - **Next:** training on verified LLM axioms (runs pending), and using the domain/range model as a plausibility prior for scene graph generation, the thesis's original goal.
