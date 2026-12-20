@@ -57,8 +57,8 @@ CODE = ["scripts/__init__.py", "scripts/train_ltn.py", "scripts/predicate_rankin
 APP = ["app.py", "demo_core.py", "requirements.txt", "README.md"]
 N_VISION = 1500
 
-ROLE_PRESETS = [("man", "ride", "horse"), ("man", "ride", "cat"), ("man", "wear", "shirt"),
-                ("shirt", "wear", "man"), ("youngster", "eat", "broccoli"), ("youngster", "eat", "table")]
+ROLE_PRESETS = [("man", "ride", "horse"), ("man", "ride", "cat"), ("male_child", "ride", "bicycle"),
+                ("male_child", "ride", "patio"), ("man", "wear", "shoe"), ("man", "wear", "comforter")]
 MEMBERSHIP_PRESETS = [("poodle", "canine"), ("poodle", "furniture"), ("hat", "clothing"), ("hat", "canine"),
                       ("school_bus", "bus"), ("toad", "animal")]  # held-out IsA test axioms and swaps
 PREDICT_PRESETS = [("man", "horse"), ("cup", "table"), ("dog", "frisbee"), ("woman", "umbrella")]

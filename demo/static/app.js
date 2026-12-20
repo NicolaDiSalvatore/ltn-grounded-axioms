@@ -53,21 +53,14 @@ function renderRoles(s, rel, o) {
       const g = truth(x.range, mk) + (x.range_class ? ` <span class="cls">(${human(x.range_class)})</span>` : "");
       return `<tr${rowClass(x.model)}>${modelCell(x.model, x.label)}<td>${truth(x.relation)}</td><td>${d}</td><td>${g}</td></tr>`;
     }).join("");
-    const llm = r.llm_subject.length || r.llm_object.length
-      ? `<p class="note">LLM proposals for this relation: subject <em>${list(r.llm_subject)}</em>; object <em>${list(r.llm_object)}</em> (see the LLM axioms tab).</p>` : "";
     return `
       <h3>${human(norm(s))} — ${esc(relLabel(norm(rel)))} — ${human(norm(o))}</h3>
-      <p>${seen ? `This triple appears <strong>${seen}</strong> time(s) in the Visual Genome training data.`
-                : "This triple <strong>never</strong> appears in the Visual Genome training data (it may be in the held-out split)."}
-         ${r.pair_relations.length ? `Relations seen for this pair: ${r.pair_relations.map(human).join(", ")}.` : ""}</p>
-      <p><strong>Thesis axioms:</strong> the subject is one of <em>${list(r.domain_classes)}</em>;
-         the object is one of <em>${list(r.range_classes)}</em>.</p>
+      <p>${seen ? `Seen <strong>${seen}</strong>× in training.`
+                : "Not seen in training."}</p>
+      <p><strong>Axioms:</strong> subject <em>${list(r.domain_classes)}</em>; object <em>${list(r.range_classes)}</em>.</p>
       <div class="scroll"><table>
         <thead><tr><th>Model</th><th>R(subject, object)</th><th>Subject in domain</th><th>Object in range</th></tr></thead>
-        <tbody>${rows}</tbody></table></div>
-      ${llm}
-      <p class="note">Compare each model with its facts-only twin below it. Try a hard negative of the same kind
-        (man rides <strong>cat</strong>): the domain/range model separates it from the real role best.</p>`;
+        <tbody>${rows}</tbody></table></div>`;
   });
 }
 
@@ -84,9 +77,7 @@ function renderMember(x, c) {
       <h3>Is a ${human(norm(x))} a ${human(norm(c))}?</h3>
       <div class="scroll"><table>
         <thead><tr><th>Model</th><th>Truth</th><th>Top classes for this concept</th></tr></thead>
-        <tbody>${rows}</tbody></table></div>
-      <p class="note">The membership model (many IsA axioms) is the best here; the domain/range model trades this
-        for role knowledge.</p>`;
+        <tbody>${rows}</tbody></table></div>`;
   });
 }
 
@@ -99,16 +90,11 @@ function renderLLM(rel) {
       <td><strong>${yn(x.keep_all)}</strong></td><td>${yn(x.holds)}</td><td>${yn(x.label)}</td></tr>`).join("");
     return `
       <h3>${esc(relLabel(norm(rel)))}</h3>
-      <p><strong>Thesis (rule-based) classes:</strong> subject <em>${list(r.domain_classes)}</em>; object <em>${list(r.range_classes)}</em>.</p>
+      <p><strong>Axioms:</strong> subject <em>${list(r.domain_classes)}</em>; object <em>${list(r.range_classes)}</em>.</p>
       <div class="scroll"><table>
         <thead><tr><th>Side</th><th>LLM class</th><th>Concept</th><th>Symbolic</th><th>VG coverage</th><th>Lift</th><th>LTN AUC</th><th>Kept</th><th>Holds on test</th><th>Human</th></tr></thead>
         <tbody>${rows}</tbody></table></div>
-      <p class="note"><em>Kept</em> = passes all checks on training data: a noun not contradicting the thesis axioms
-        (symbolic), covers ≥ 10% of the relation's arguments with lift ≥ 1.5 (Visual Genome evidence), and the LTN
-        scores it AUC ≥ 0.6. <em>Holds on test</em> uses held-out triples; <em>Human</em> is a hand label on a random
-        sample (– = not labelled).</p>
-      <p class="note">Over all 1,214 proposals: 63% of the kept ones hold on test vs 16% of the rejected; humans find
-        81% plausible, kept or not. The checks select what is <em>typical in images</em>.</p>`;
+      <p class="note"><em>Kept</em>: passed every check on training data. <em>Holds on test</em>: true in held-out images. <em>Human</em>: judged plausible (– = not labelled).</p>`;
   });
 }
 
@@ -121,16 +107,14 @@ function renderPredict(s, o) {
       `<li${seen.has(rel) ? ' class="seen"' : ""}>${esc(relLabel(rel))}${show ? ` <span class="muted">${show(v)}</span>` : ""}</li>`).join("")}</ol></div>`;
     return `
       <h3>${human(norm(s))} — ? — ${human(norm(o))}</h3>
-      <p>${r.observed.length ? `Seen in training with: <strong>${r.observed.map((x) => esc(relLabel(x))).join(", ")}</strong> (in bold below).`
-                             : "This pair never appears in the training data (it may be in the held-out split)."}</p>
+      <p>${r.observed.length ? `Seen in training: <strong>${r.observed.map((x) => esc(relLabel(x))).join(", ")}</strong>.`
+                             : "Not seen in training."}</p>
       <div class="grid3">
-        ${col("Count prior", r.prior)}
-        ${col("LTN relation network", r.ltn, (v) => v.toFixed(3))}
-        ${col("Prior + LTN", r.combined)}
+        ${col("Training counts", r.prior)}
+        ${col("LTN", r.ltn, (v) => v.toFixed(3))}
+        ${col("Combined", r.combined)}
       </div>
-      <p class="note">Prior: log p(r|s) + log p(r|o) − log p(r) from training counts; combined: prior + ${r.beta} ·
-        log R(s, o). On held-out pairs the prior is stronger (MRR 0.636 vs 0.422); adding the LTN helps most for
-        unseen concepts. LTN scores saturate near 1, so its own ranking is coarse.</p>`;
+      <p class="note">On held-out pairs, counts beat the LTN (MRR 0.636 vs 0.422); combined: 0.643.</p>`;
   });
 }
 
