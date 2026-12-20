@@ -35,13 +35,17 @@ LAYOUTS = {
     "landscape": dict(vw=1280, vh=640, dsf=1.5, W=1920, H=1080, font=40),
     "portrait": dict(vw=960, vh=1080, dsf=1.125, W=1080, H=1350, font=40),
 }
-CONTENT_TYPES = {".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".json": "application/json"}
+CONTENT_TYPES = {".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".json": "application/json",
+                 ".png": "image/png"}
 
 CURSOR_JS = r"""
 (() => {
   const init = () => {
     if (document.getElementById('__cur')) return;
     document.body.style.zoom = String(window.__ZOOM || 1);
+    const Z = window.__ZOOM || 1, tipCss = document.createElement('style');
+    tipCss.textContent = `#tip { zoom: ${1 / Z}; font-size: ${15 * Z}px !important; max-width: ${380 * Z}px !important; padding: ${10 * Z}px ${14 * Z}px !important; }`;
+    document.head.appendChild(tipCss);
     const c = document.createElement('div');
     c.id = '__cur';
     c.innerHTML = '<svg width="38" height="38" viewBox="0 0 24 24"><path d="M4 2l15 11.5-6.6.9 3.9 7.3-2.7 1.4-3.9-7.4L4 20z" fill="#111" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>';
@@ -113,9 +117,9 @@ class Recorder:
         print(f"  {clip.name}: {dur:.1f}s, {len(self.frames)} frames")
 
     # ── interactions ────────────────────────────────────────────────────
-    def move(self, sel: str, dur: float = 0.6):
+    def move(self, sel: str, dur: float = 0.6, fx: float = 0.5):
         box = self.page.locator(sel).first.bounding_box()
-        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        x, y = box["x"] + box["width"] * fx, box["y"] + box["height"] / 2
         x0, y0 = self.mouse
         n = max(8, int(dur * 60))
         for i in range(1, n + 1):
@@ -135,8 +139,6 @@ class Recorder:
 
     def type_into(self, sel: str, text: str):
         self.click(sel)
-        self.page.locator(sel).first.select_text()
-        self.wait(0.1)
         self.page.keyboard.type(text, delay=85)
 
     def scroll_to(self, sel: str, block: str = "start", settle: float = 0.9):
@@ -196,8 +198,8 @@ def card_html(kind: str, L: dict) -> str:
       .kicker{{margin:0 0 18px;font-size:22px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#3b5bdb}}
       .sub{{margin:0 0 30px;font-size:27px;line-height:1.45;color:#5d6270;max-width:34em}}
       .by{{margin:0;font-size:24px;font-weight:600}}
-      .url{{margin:0 0 14px;font-size:27px;font-family:"Cascadia Code",Consolas,monospace;color:#1c1d21;overflow-wrap:anywhere}}
-      .url b{{display:inline-block;min-width:3.6em;font-family:"Segoe UI",system-ui,sans-serif;color:#3b5bdb}}
+      .url{{margin:0 0 14px;font-size:{27 if L['W'] > L['H'] else 23}px;font-family:"Cascadia Code",Consolas,monospace;color:#1c1d21;overflow-wrap:anywhere}}
+      .url b{{display:{'inline-block' if L['W'] > L['H'] else 'block'};min-width:3.6em;font-family:"Segoe UI",system-ui,sans-serif;color:#3b5bdb}}
       .a1,.a2,.a3,.a4{{opacity:0;transform:translateY(14px);animation:up .7s cubic-bezier(.2,.7,.2,1) forwards}}
       .a2{{animation-delay:.25s}}.a3{{animation-delay:.5s}}.a4{{animation-delay:.75s}}
       @keyframes up{{to{{opacity:1;transform:none}}}}
@@ -215,78 +217,121 @@ def caption_html(text: str, L: dict) -> str:
     </style></head><body><div class="band"><div>{text}</div></div></body></html>"""
 
 
+def expect(page: Page, sel: str, text: str):
+    """Stop if the demo no longer shows what a caption says."""
+    got = page.locator(sel).first.inner_text()
+    if text not in got:
+        sys.exit(f"caption out of date: {sel} shows {got!r}, not {text!r}")
+
+
+def to_tabs(r: Recorder):
+    r.page.evaluate("window.scrollTo({top: document.querySelector('.tabs').offsetTop - 8, behavior: 'smooth'})")
+    r.wait(0.8)
+    r.mouse_refresh()
+
+
 def demo_scenes(r: Recorder):
     pg = r.page
     pg.evaluate("window.scrollTo(0, 0)")
     pg.mouse.move(*r.mouse)
+    obj = "#r-roles tbody tr:nth-child({}) td:last-child"
+    whole = "#r-roles tbody tr:nth-child({}) td:nth-child(2)"
 
-    # Roles: typed query, then an unseen pair
+    # Roles: typed query, the rule on hover, then an unseen pair
     r.start("roles")
     r.cue("Can a man ride a horse? Five models answer.")
-    r.wait(0.6)
+    r.wait(0.4)
     r.type_into("#f-roles input[name=s]", "man")
+    r.move("#sel-rel", 0.5)
+    pg.select_option("#sel-rel", "ride")
+    r.wait(0.4)
     r.type_into("#f-roles input[name=o]", "horse")
     r.click("#f-roles button")
-    r.wait(0.4)
+    r.wait(0.3)
     r.scroll_to("#r-roles table", "end")
-    r.wait(0.6)
+    r.move("#r-roles [data-part=object]", 0.6)
+    r.cue("Move over a word to see its <b>rule</b>.")
+    r.wait(2.4)
+    expect(pg, obj.format(1), "1.00")
+    expect(pg, obj.format(2), "0.00")
     r.cue("Is a horse something you ride? With rules <b>1.00</b>, facts only <b>0.00</b>.")
-    r.wait(3.4)
+    # come down the empty right side of the column, so no hover box opens on the way
+    r.move("#r-roles thead th:last-child", 0.5, 0.95)
+    r.move(obj.format(1), 0.3, 0.95)
+    r.wait(1.4)
+    r.move(obj.format(2), 0.4, 0.95)
+    r.wait(1.8)
     r.scroll_to("#p-roles", "center")
+    r.cue("Is <i>man wear comforter</i> plausible? <b>0.68</b> with rules, <b>0.19</b> without.")
     r.click('#p-roles .chip[data-i="5"]')
     r.wait(0.3)
     r.scroll_to("#r-roles table", "end")
-    r.cue("<i>man wear comforter</i>, domain/range model: <b>0.68</b> with rules, <b>0.19</b> without.")
-    r.wait(3.8)
+    expect(pg, whole.format(1), "0.68")
+    expect(pg, whole.format(2), "0.19")
+    r.move("#r-roles thead th:nth-child(2)", 0.5, 0.95)
+    r.move(whole.format(1), 0.3, 0.95)
+    r.wait(3.0)
     r.stop()
-
-    r.page.evaluate("window.scrollTo({top: document.querySelector('.tabs').offsetTop - 8, behavior: 'smooth'})")
-    r.wait(0.8)
-    r.mouse_refresh()
+    to_tabs(r)
 
     # Membership
     r.start("membership")
     r.click('.tabs [data-tab="member"]')
     r.cue("Is a poodle a canine?")
-    r.wait(0.5)
-    r.scroll_to("#r-member table", "end")
     r.wait(0.3)
+    r.click('#p-member .chip[data-i="0"]')
+    r.wait(0.3)
+    r.scroll_to("#r-member table", "end")
+    for i in (3, 4):
+        expect(pg, f"#r-member tbody tr:nth-child({i}) td", "1.00")
     r.cue("The membership model says yes, with or without rules: <b>1.00</b>.")
-    r.wait(3.2)
-    r.scroll_to(".tabs", "start", 0.8)
+    r.move("#r-member tbody tr:nth-child(3) td:last-child", 0.7, 0.97)
+    r.wait(2.8)
     r.stop()
+    to_tabs(r)
 
     # LLM axioms
     r.start("llm")
     r.click('.tabs [data-tab="llm"]')
     r.cue("An LLM (gpt-oss-120b) proposes classes for <i>wear</i>…")
-    r.wait(1.0)
+    r.wait(0.3)
+    r.click('#p-llm .chip[data-i="0"]')
+    r.wait(0.6)
     r.scroll_to("#r-llm table", "end")
-    r.wait(0.8)
-    r.cue("…and only those that pass every check are kept: <b>person</b>, <b>clothing</b>.")
-    r.wait(3.6)
-    r.scroll_to(".tabs", "start", 0.8)
+    r.wait(0.6)
+    kept = pg.evaluate("[...document.querySelectorAll('#r-llm tbody tr')].filter((t) => t.querySelector('[data-symbol=kept-yes]')).map((t) => t.cells[1].innerText)")
+    if kept != ["person", "clothing"]:
+        sys.exit(f"caption out of date: kept classes are {kept}")
+    r.cue("…and only those that pass the checks are kept: <b>person</b>, <b>clothing</b>.")
+    r.wait(2.4)
+    r.cue("Move over a column name to see what it means.")
+    r.move("#r-llm h3", 0.5, 0.61)
+    r.move('#r-llm [data-column="Lift"]', 0.4)
+    r.wait(2.4)
     r.stop()
+    to_tabs(r)
 
     # Predict the relation
     r.start("predict")
     r.click('.tabs [data-tab="predict"]')
     r.wait(0.3)
-    r.click('#p-predict .chip[data-i="2"]')
     r.cue("Which relation links <i>dog</i> and <i>frisbee</i>? Training counts, the LTN, or both.")
+    r.click('#p-predict .chip[data-i="2"]')
     r.wait(0.4)
     r.scroll_to("#r-predict .grid3", "end")
-    r.wait(3.6)
-    r.scroll_to(".tabs", "start", 0.8)
+    r.wait(3.2)
     r.stop()
+    to_tabs(r)
 
-    # About: the headline result
+    # About: the headline result, over the two models it compares
     r.start("about")
     r.click('.tabs [data-tab="about"]')
-    r.wait(0.4)
-    r.move("#tab-about table tbody tr:nth-child(2) td:nth-child(2)", 0.8)
-    r.cue("The rules help with roles: <b>+0.17</b> ROC-AUC over facts only.")
-    r.wait(3.8)
+    r.cue("What each section and each model does is explained in <b>About</b>.")
+    r.wait(1.8)
+    r.cue("On new examples, rules lift the role scores: subjects <b>0.67 → 0.84</b>, objects <b>0.64 → 0.81</b>.")
+    r.scroll_to("#about-models", "center", 1.1)
+    r.move("#about-models dt:nth-of-type(1)", 0.6, 0.45)
+    r.wait(3.4)
     r.stop()
 
 
